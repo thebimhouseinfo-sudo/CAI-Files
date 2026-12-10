@@ -10,3 +10,9 @@ The repository is shared across developer tools and agent workflows; no orchestr
 - After Rust source exists, use the repository's documented cargo format/check/clippy/test commands and real native target tests. Do not label mock/static evidence as native PASS.
 - Do not include secrets, local proprietary project documents, build artifacts or private paths. Use approved disposable fixtures.
 - Use class and license remain unresolved (OD01); contribution and redistribution terms require owner decision. No open-source grant is made by this file.
+
+## Documentation traceability
+
+Before a documentation PR is ready, run `python scripts/check_doc_revisions.py` from the repository root (Python 3 and Git required).
+The script fails if Plan or Technical Proposal has missing, duplicate or stale baseline hash references.
+If a baseline changes, review affected downstream documents before updating their hashes; a hash match proves revision consistency, not semantic approval.
