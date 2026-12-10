@@ -11,10 +11,14 @@ CAI is a native Rust engineering framework. CAI-Files is the first usable packag
 | [Technical Proposal](docs/TECHNICAL-PROPOSAL.md) | Reuse-first library/engine candidates and M0 feasibility gates |
 | [Rust Skills](docs/RUST-SKILLS.md) | Domain guidance for implementation, testing and review |
 | [AGENTS.md](AGENTS.md) | Portable instructions for human and agent contributors |
+| [Open Decisions](docs/OPEN-DECISIONS.md) | Owners, blockers and proposed measurable gates |
+| [ADR-001](docs/adr/0001-native-host.md) | Native host comparison, not yet accepted |
+| [Reference demos](docs/reference/README.md) | Original HTML interaction fixtures |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Development and review guidance |
 
 ## Status
 
-Documentation bootstrap only. The Criteria and Technical Proposal are drafts; no implementation plan, production dependency lock, native build or test PASS is claimed. Windows-first is proposed, not an approved cross-platform commitment. Start with M0 feasibility after scope/plan authorization.
+Documentation bootstrap only. Product use class and distribution license remain open; no license grant is implied. The Criteria and Technical Proposal are drafts; no implementation plan, production dependency lock, native build or test PASS is claimed. Windows-first is proposed, not an approved cross-platform commitment. Start with M0 feasibility after scope/plan authorization.
 
 ## Development principles
 
@@ -24,4 +28,4 @@ Documentation bootstrap only. The Criteria and Technical Proposal are drafts; no
 - Source documents stay unchanged by viewing, selection, visibility and review overlays.
 - Distinguish actual native tests, mocks and static inspection.
 
-The product documents in this repository are the shared development reference for Codex, GSA, other agents and human contributors. GSA's operational Project Memory remains separate (P-40BE); reconcile product document revisions with its approval records before GSA execution. No agent-specific runtime is required to read these documents.
+The product documents in this repository are the shared development reference for Codex, GSA, other agents and human contributors. GSA (GPT Super Agent) is an optional orchestration system; its operational Project Memory remains separate (P-40BE is its project handle); reconcile product document revisions with its approval records before GSA execution. No agent-specific runtime is required to read these documents.
