@@ -1,7 +1,6 @@
 use std::{path::{Path, PathBuf}, sync::Arc};
 use calamine::{Reader, open_workbook_auto};
 use eframe::{egui, egui_glow};
-use pdfium_render::prelude::*;
 use three_d as td;
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -9,19 +8,7 @@ fn bundle() -> Fallible<PathBuf> {
     Ok(std::env::current_exe()?.parent().ok_or("missing executable parent")?.to_path_buf())
 }
 
-// The decoder is invoked only on the bundled, authored test fixture.
-// Production cancellation/timeouts and arbitrary document handling are NOT implemented.
-fn pdf_worker(base: &Path) -> Fallible<()> {
-    let pdfium = Pdfium::new(Pdfium::bind_to_library(base.join("pdfium.dll"))?);
-    let doc = pdfium.load_pdf_from_file(&base.join("fixtures/sample.pdf"), None)?;
-    let page = doc.pages().get(0)?;
-    let bitmap = page.render_with_config(&PdfRenderConfig::new().set_target_width(900).set_maximum_height(1200))?;
-    let mut png = std::io::Cursor::new(Vec::new());
-    bitmap.as_image()?.write_to(&mut png, image::ImageFormat::Png)?;
-    use std::io::Write;
-    std::io::stdout().lock().write_all(png.get_ref())?;
-    Ok(())
-}
+mod pdf_worker;
 fn workbook(base: &Path) -> Fallible<Vec<Vec<String>>> {
     let mut book = open_workbook_auto(base.join("fixtures/sample.xlsx"))?;
     let name = book.sheet_names().first().ok_or("empty workbook")?.clone();
@@ -45,8 +32,10 @@ fn raster(base: &Path) -> Fallible<image::RgbaImage> {
 fn check(base: &Path) -> Fallible<()> {
     let rows = workbook(base)?;
     if rows.len() != 4 || rows[1][0] != "AHU-01" || rows[3][0] != "FCU-02" { return Err("workbook values differ".into()); }
+    println!("PASS: workbook values");
     let model = cpu_model(base)?;
     if model.geometries.len() < 2 { return Err("expected at least two model primitives".into()); }
+    println!("PASS: GLB primitive count");
     let pdf = raster(base)?;
     if !pdf.pixels().any(|p| p.0[0] < 80 && p.0[1] < 80 && p.0[2] < 80) { return Err("PDF raster has no dark marks".into()); }
     println!("PASS: workbook rows={}, GLB primitives={}, PDF raster={}x{}; no GUI/GPU claim", rows.len(), model.geometries.len(), pdf.width(), pdf.height());
@@ -175,7 +164,7 @@ impl eframe::App for Probe {
 fn run() -> Fallible<()> {
     let base = bundle()?;
     match std::env::args().nth(1).as_deref() {
-        Some("--pdf-worker") => pdf_worker(&base),
+        Some("--pdf-worker") => pdf_worker::render(&base),
         Some("--self-test") => check(&base),
         _ => {
             eframe::run_native("CAI M0 Mixed", eframe::NativeOptions {
