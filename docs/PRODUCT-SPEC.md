@@ -1,5 +1,5 @@
 # CAI-Files — Product & UX specification
-Status: DRAFT supporting [Criteria](CRITERIA.md). This is the canonical detailed UX contract; [Open Decisions](OPEN-DECISIONS.md) tracks unresolved proposals. This is not an approved implementation plan.
+Status: DRAFT supporting [Criteria](CRITERIA.md). This is the canonical detailed UX contract for the [minimum requirements](MINIMUM-REQUIREMENTS.md), not an exhaustive scope ceiling; [Open Decisions](OPEN-DECISIONS.md) tracks unresolved proposals. This is not an approved implementation plan.
 ## GOAL
 CAI is the common native Rust framework and final product. CAI-Files is phase one and the Explorer-specific feature package, useful immediately with integrated read-first document and 3D model viewing. Shared shell and services belong to CAI, not CAI-Files; future DWG creation, IFC authoring and AI packages integrate separately.
 ## UX contract
@@ -185,10 +185,6 @@ Source document bytes read-only for viewers. ViewState separate from ReviewData;
 
 ## Native evidence required
 Disposable real filesystem fixtures (Unicode, long path, symlink/junction, collisions, readonly, permission errors, large directory, cross-volume move, cloud placeholder, network removal). Actual Windows native application for Windows claims; macOS separate if adopted. Real PDF multi-page/rotated, images, Excel with hidden rows/filter/formulas and large ranges, Word/PPT sample fidelity, HTML script/network denial; real IFC fixtures with units, nested placements, mapped geometry and unsupported entities; GLB fixtures with indexed mesh, transforms, multiple nodes and malformed/oversized content; check camera isolation, native rendering and cancellation; before/after file hashes for viewers. UI screenshots and timings with hardware/build context. HTML demo is UX-only, not production evidence.
-## Draft release direction (not implementation plan)
-1. Prove reusable CAI shell/framework, package seams, native 2D/3D rendering and OS operation/clipboard/drag-drop access.
-2. Deliver Explorer navigation, focus, favorites, context operations and valid New.
-3. Deliver document viewers and review interactions, starting PDF/image.
-4. Deliver Office/TXT/HTML reading and lightweight IFC/GLB quick viewer (may run as parallel workstreams after shared contracts).
-5. Full phase-one release integration and independent native acceptance. Future DWG creation and IFC authoring are separately scoped CAI packages, not prerequisites.
-Phase order, gates, budget and stack are not approved; Planner must derive formal Plan/Milestones after Criteria approval.
+## Delivery and further research
+See [Plan](PLAN.md) and [Milestones](MILESTONES.md) for workstreams, dependencies and exit gates.
+Research missing capabilities needed to satisfy the outcome Criteria and propose necessary additions to the minimum requirements with evidence; do not add unrelated features.
