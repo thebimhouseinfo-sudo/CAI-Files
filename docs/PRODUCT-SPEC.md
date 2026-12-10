@@ -152,7 +152,7 @@ CAI is the common native Rust framework and final product. CAI-Files is phase on
 - Use normal clipboard and file-management shortcuts within Explorer focus (Ctrl+C/X/V, F2, Delete); never intercept them globally when another viewer/control has focus.
   Existing CAI Ctrl+left adds and Ctrl+right removes one item, not toggle.
   Ordinary right click still opens the context menu.
-  If the target is already selected, preserve the multi-selection for applicable commands; if not selected, target it explicitly before acting (proposed, OD05/OD11).
+  If the target is already selected, preserve the multi-selection for applicable commands; if not selected, target it explicitly before acting (proposed, OD13).
   Before a multi-item action, show/resolve the actual selection and prevent redundant recursive operations for selected parent + descendant.
 ## IFC Object Tree and inspector
 - Reuse the existing right dock; do not add a permanent third side panel.
