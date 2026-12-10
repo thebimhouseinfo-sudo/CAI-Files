@@ -76,6 +76,11 @@ jobs:
           name: m0-pdf-check-diagnostics
           path: pdf-check.log
           if-no-files-found: ignore
+      - name: Verify native theme (without GPU or fixture dependencies)
+        shell: pwsh
+        run: |
+          cargo +stable test --release --manifest-path experiments/m0/mixed/Cargo.toml theme::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build release spike
         shell: pwsh
         run: |

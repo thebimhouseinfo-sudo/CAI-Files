@@ -44,6 +44,7 @@ fn check(base: &Path) -> Fallible<()> {
 
 struct Scene { context: td::Context, model: td::Model<td::ColorMaterial> }
 mod shell;
+mod theme;
 struct Probe {
     shell: shell::Shell,
     mode: usize,
@@ -55,17 +56,21 @@ struct Probe {
     pitch: f32,
     distance: f32,
     visible: [bool; 2],
+    target: [f32; 3],
 }
 impl Probe {
     fn new(cc: &eframe::CreationContext<'_>, base: &Path) -> Fallible<Self> {
+        let stored = cc.storage.and_then(|s| s.get_string(theme::STORAGE_KEY));
+        let theme = theme::Mode::read(stored.as_deref());
+        theme.install(&cc.egui_ctx);
+        let favorites = cc.storage.and_then(|s| s.get_string("cai.favorite-folders.v1"));
         let img = raster(base)?;
         let pdf = cc.egui_ctx.load_texture("sample-pdf", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR);
         let rows = workbook(base)?;
         let cpu = cpu_model(base)?;
         let context = td::Context::from_gl_context(cc.gl.as_ref().ok_or("glow context unavailable")?.clone())?;
         let model = td::Model::<td::ColorMaterial>::new(&context, &cpu)?;
-        cc.egui_ctx.set_visuals(shell::visuals());
-        Ok(Self { shell: shell::Shell::new(base), mode: 0, active: 0, rows, pdf, scene: Arc::new(egui::mutex::Mutex::new(Scene { context, model })), yaw: 0.6, pitch: 0.45, distance: 8.0, visible: [true; 2] })
+        Ok(Self { shell: shell::Shell::new(base, theme, favorites), mode: 0, active: 0, rows, pdf, scene: Arc::new(egui::mutex::Mutex::new(Scene { context, model })), yaw: 0.6, pitch: 0.45, distance: 8.0, visible: [true; 2], target: [0.0; 3] })
     }
     fn pane(&mut self, ui: &mut egui::Ui, index: usize, size: egui::Vec2) {
         let title = ["PDF | sample.pdf", "Excel | sample.xlsx", "3D | sample.glb"][index];
@@ -100,7 +105,15 @@ impl Probe {
                     _ => {
                          let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::click_and_drag());
                         if response.clicked() || response.dragged() { self.active = index; }
-                        if response.dragged() && ui.input(|i| i.modifiers.shift) {
+                        if response.dragged_by(egui::PointerButton::Secondary) {
+                            let d = response.drag_motion();
+                            let height = rect.height().max(1.0);
+                            let scale = 2.0 * self.distance * (22.5_f32.to_radians()).tan() / height;
+                            let right = [self.yaw.cos(), 0.0, -self.yaw.sin()];
+                            let up = [-self.yaw.sin()*self.pitch.sin(), self.pitch.cos(), -self.yaw.cos()*self.pitch.sin()];
+                            for axis in 0..3 { self.target[axis] += scale * (-d.x * right[axis] + d.y * up[axis]); }
+                            ui.ctx().request_repaint();
+                        } else if response.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift) {
                             let d = response.drag_motion();
                             self.yaw += d.x * 0.008;
                             self.pitch = (self.pitch + d.y * 0.008).clamp(-1.4, 1.4);
@@ -109,8 +122,9 @@ impl Probe {
                             let wheel = ui.input(|i| i.smooth_scroll_delta.y);
                             self.distance = (self.distance * (-wheel * 0.003).exp()).clamp(2.0, 30.0);
                         }
-                        let (yaw, pitch, distance, visible) = (self.yaw, self.pitch, self.distance, self.visible);
+                        let (yaw, pitch, distance, visible, origin) = (self.yaw, self.pitch, self.distance, self.visible, self.target);
                         let scene = Arc::clone(&self.scene);
+                        let workspace = self.shell.theme.palette().workspace;
                         ui.painter().add(egui::PaintCallback {
                             rect,
                             callback: Arc::new(egui_glow::CallbackFn::new(move |info, _| {
@@ -121,10 +135,11 @@ impl Probe {
                                 let scene = scene.lock();
                                 let viewport = td::Viewport { x: v.left_px, y: v.from_bottom_px, width: v.width_px as u32, height: v.height_px as u32 };
                                 let scissor = td::ScissorBox { x: c.left_px, y: c.from_bottom_px, width: c.width_px as u32, height: c.height_px as u32 };
-                                let eye = td::vec3(distance * pitch.cos() * yaw.sin(), distance * pitch.sin(), distance * pitch.cos() * yaw.cos());
-                                let camera = td::Camera::new_perspective(viewport, eye, td::vec3(0.0, 0.0, 0.0), td::vec3(0.0, 1.0, 0.0), td::degrees(45.0), 0.1, 100.0);
+                                let center = td::vec3(origin[0],origin[1],origin[2]);
+                                let eye = center + td::vec3(distance * pitch.cos() * yaw.sin(), distance * pitch.sin(), distance * pitch.cos() * yaw.cos());
+                                let camera = td::Camera::new_perspective(viewport, eye, center, td::vec3(0.0, 1.0, 0.0), td::degrees(45.0), 0.1, 100.0);
                                 let target = td::RenderTarget::screen(&scene.context, info.screen_size_px[0], info.screen_size_px[1]);
-                                target.clear_partially(scissor, td::ClearState::color_and_depth(0.09, 0.12, 0.16, 1.0, 1.0));
+                                target.clear_partially(scissor, td::ClearState::color_and_depth(f32::from(workspace.r())/255.0, f32::from(workspace.g())/255.0, f32::from(workspace.b())/255.0, 1.0, 1.0));
                                 let objects = scene.model.iter().enumerate().filter(|(i, _)| visible.get(*i).copied().unwrap_or(true)).map(|(_, m)| m as &dyn td::Object);
                                 target.render_partially(scissor, &camera, objects, &[]);
                             })),
@@ -136,6 +151,10 @@ impl Probe {
     }
 }
 impl eframe::App for Probe {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(theme::STORAGE_KEY, self.shell.theme.stored().to_owned());
+        storage.set_string("cai.favorite-folders.v1", self.shell.favorite_paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"));
+    }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shell_frame(ui);
     }
@@ -149,7 +168,7 @@ fn run() -> Fallible<()> {
             eframe::run_native("CAI M0 Mixed", eframe::NativeOptions {
                 renderer: eframe::Renderer::Glow,
                 depth_buffer: 24,
-                viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 750.0]),
+                viewport: egui::ViewportBuilder::default().with_app_id("CAI-Files").with_inner_size([1200.0, 750.0]),
                 ..Default::default()
             }, Box::new(move |cc| Ok(Box::new(Probe::new(cc, &base).map_err(|e| std::io::Error::other(e.to_string()))?))))?;
             Ok(())

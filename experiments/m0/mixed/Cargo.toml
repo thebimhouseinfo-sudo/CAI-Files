@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-eframe = { version = "=0.38.0", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "=0.38.0", default-features = false, features = ["glow", "default_fonts", "persistence"] }
 three-d = { version = "=0.19.0", default-features = false }
 three-d-asset = { version = "=0.10.0", features = ["gltf"] }
 calamine = "=0.36.1"

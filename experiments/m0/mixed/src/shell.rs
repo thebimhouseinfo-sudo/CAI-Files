@@ -1,29 +1,57 @@
 //! Reference-aligned M0 shell, not the production CAI framework.
-use super::Probe;
+use super::{Probe, theme::Mode};
 use eframe::egui::{self, Color32, RichText};
 use std::path::{Path, PathBuf};
 
 const LABELS: [&str; 3] = ["sample.pdf", "sample.xlsx", "sample.glb"];
 const TYPES: [&str; 3] = ["PDF", "Excel", "3D"];
-const BG: Color32 = Color32::from_rgb(32, 34, 38);
-const PANEL: Color32 = Color32::from_rgb(37, 39, 43);
-const BAR: Color32 = Color32::from_rgb(48, 50, 55);
-const CANVAS: Color32 = Color32::from_rgb(23, 27, 32);
-const ACCENT: Color32 = Color32::from_rgb(107, 165, 220);
-
-pub(super) fn visuals() -> egui::Visuals {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = PANEL;
-    v.window_fill = BG;
-    v.extreme_bg_color = CANVAS;
-    v.override_text_color = Some(Color32::from_rgb(215, 219, 224));
-    v.selection.bg_fill = Color32::from_rgb(55, 65, 77);
-    v.selection.stroke = egui::Stroke::new(1.0, ACCENT);
-    v
-}
 fn frame(fill: Color32) -> egui::Frame {
     egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(7, 4))
 }
+
+#[derive(Clone, Copy)]
+enum Glyph { Explorer, Favorites, Inspector, Single, Vertical, Horizontal, Close }
+
+fn icon_button(ui: &mut egui::Ui, glyph: Glyph, label: &str, on: bool, size: egui::Vec2, fill: Color32, indicator: Color32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let paint = ui.painter();
+        let visuals = ui.style().interact(&response);
+        let bg = if response.hovered() || response.is_pointer_button_down_on() { visuals.weak_bg_fill } else if on { fill } else { Color32::TRANSPARENT };
+        paint.rect_filled(rect, 2.0, bg);
+        if on { paint.line_segment([rect.left_top(), rect.left_bottom()], egui::Stroke::new(2.0, indicator)); }
+        if response.has_focus() { paint.rect_stroke(rect.shrink(1.0), 2.0, egui::Stroke::new(1.0, indicator), egui::StrokeKind::Inside); }
+        let c = rect.center();
+        let s = egui::Stroke::new(1.4, visuals.fg_stroke.color);
+        let at = |x, y| c + egui::vec2(x, y);
+        let line = |a, b| paint.line_segment([a, b], s);
+        match glyph {
+            Glyph::Close => { line(at(-3.5,-3.5),at(3.5,3.5)); line(at(3.5,-3.5),at(-3.5,3.5)); }
+            Glyph::Favorites => {
+                let pts = (0..10).map(|i| {
+                    let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                    let r = if i % 2 == 0 { 8.0 } else { 3.7 };
+                    at(r*angle.cos(),r*angle.sin())
+                }).collect();
+                paint.add(egui::Shape::closed_line(pts, s));
+            }
+            Glyph::Explorer => {
+                paint.add(egui::Shape::closed_line(vec![at(-8.0,-6.0),at(-2.0,-6.0),at(0.0,-3.0),at(8.0,-3.0),at(8.0,6.0),at(-8.0,6.0)],s));
+            }
+            _ => {
+                paint.rect_stroke(egui::Rect::from_center_size(c,egui::vec2(15.0,12.0)), 1.0, s, egui::StrokeKind::Inside);
+                match glyph {
+                    Glyph::Inspector => { line(at(2.0,-5.5),at(2.0,5.5)); }
+                    Glyph::Vertical => { line(at(0.0,-5.5),at(0.0,5.5)); }
+                    Glyph::Horizontal => { line(at(-7.0,0.0),at(7.0,0.0)); }
+                    _ => (),
+                }
+            }
+        }
+    }
+    response.on_hover_text(label)
+}
+
 pub(super) struct Shell {
     base: PathBuf,
     tabs: Vec<usize>,
@@ -31,15 +59,41 @@ pub(super) struct Shell {
     nav: bool,
     inspector: bool,
     favorites: bool,
+    pub(super) favorite_paths: Vec<PathBuf>,
+    folder_text: String,
+    folder: PathBuf,
+    folder_rows: Vec<PathBuf>,
+    folder_error: Option<String>,
     view_ribbon: bool,
     ribbon: bool,
     full: bool,
     properties: bool,
     pdf_zoom: f32,
+    pub(super) theme: Mode,
 }
 impl Shell {
-    pub(super) fn new(base: &Path) -> Self {
-        Self { base: base.to_path_buf(), tabs: vec![0], search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, pdf_zoom: 1.0 }
+    pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>) -> Self {
+        let folder = base.join("fixtures");
+        let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
+        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, pdf_zoom: 1.0, theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: Vec::new(), folder_error: None };
+        out.browse(folder);
+        out
+    }
+    fn browse(&mut self, folder: PathBuf) {
+        if !folder.is_absolute() { self.folder_error = Some("Enter an absolute folder path".into()); return; }
+        match std::fs::read_dir(&folder) {
+            Ok(entries) => {
+                self.folder_rows = entries.filter_map(Result::ok).filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
+                self.folder_rows.sort_by_key(|p| p.file_name().map(|v| v.to_string_lossy().to_lowercase()));
+                self.folder_error = None;
+                self.folder_text = folder.to_string_lossy().into_owned();
+                self.folder = folder;
+            }
+            Err(err) => self.folder_error = Some(format!("Cannot open folder: {err}")),
+        }
+    }
+    fn favorite(&mut self, folder: PathBuf) {
+        if !self.favorite_paths.contains(&folder) { self.favorite_paths.push(folder); }
     }
     pub(super) fn pdf_zoom(&self) -> f32 { self.pdf_zoom }
     fn open(&mut self, active: &mut usize, index: usize, new_tab: bool) {
@@ -64,16 +118,17 @@ impl Shell {
 }
 impl Probe {
     pub(super) fn shell_frame(&mut self, ui: &mut egui::Ui) {
+        let p = self.shell.theme.palette();
         if ui.input(|i| i.key_pressed(egui::Key::F11)) { self.shell.full = !self.shell.full; }
         if self.shell.full {
-            egui::Panel::top("focus-controls").resizable(false).frame(frame(BAR)).show(ui, |ui| {
+            egui::Panel::top("focus-controls").resizable(false).frame(frame(p.header)).show(ui, |ui| {
                 if ui.button("Exit full screen (F11)").clicked() { self.shell.full = false; }
                 ui.label("Reading mode");
             });
             self.workspace(ui, false);
             return;
         }
-        egui::Panel::top("brand").resizable(false).frame(frame(BAR)).show(ui, |ui| {
+        egui::Panel::top("brand").resizable(false).frame(frame(p.header)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("CAI").size(19.0).strong());
                 ui.weak("/");
@@ -85,7 +140,7 @@ impl Probe {
                 });
             });
         });
-        egui::Panel::top("menu").resizable(false).frame(frame(PANEL)).show(ui, |ui| {
+        egui::Panel::top("menu").resizable(false).frame(frame(p.panel)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Close active tab").clicked() { let id = self.active; self.shell.close(&mut self.active, id); }
@@ -95,12 +150,20 @@ impl Probe {
                     ui.checkbox(&mut self.shell.inspector, "Inspector");
                     ui.checkbox(&mut self.shell.ribbon, "Ribbon");
                     ui.checkbox(&mut self.shell.full, "Full screen");
+                    ui.separator();
+                    for (mode, label) in [(Mode::Dark, "Dark theme"), (Mode::Light, "Light theme")] {
+                        if ui.selectable_label(self.shell.theme == mode, label).clicked() {
+                            self.shell.theme = mode;
+                            mode.activate(ui.ctx());
+                            ui.close();
+                        }
+                    }
                 });
                 ui.menu_button("Help", |ui| { ui.label("M0 research build. Bundled documents only."); });
             });
         });
         if self.shell.ribbon {
-            egui::Panel::top("ribbon").resizable(false).frame(frame(BAR)).show(ui, |ui| {
+            egui::Panel::top("ribbon").resizable(false).frame(frame(p.header)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let label = if self.shell.tabs.is_empty() { "Document" } else { TYPES[self.active] };
                     if ui.selectable_label(!self.shell.view_ribbon, label).clicked() { self.shell.view_ribbon = false; }
@@ -109,8 +172,12 @@ impl Probe {
                 ui.separator();
                 ui.horizontal(|ui| {
                     if self.shell.view_ribbon {
-                        for (i, (glyph, label)) in [("▣", "Single View"), ("▥", "Tile Vertical"), ("▤", "Tile Horizontal")].iter().enumerate() {
-                            if ui.add_sized([94.0, 43.0], egui::Button::new(format!("{glyph}\n{label}")).selected(self.mode == i)).clicked() { self.mode = i; }
+                        for (i, (glyph, label)) in [(Glyph::Single, "Single View"), (Glyph::Vertical, "Tile Vertical"), (Glyph::Horizontal, "Tile Horizontal")].into_iter().enumerate() {
+                            ui.vertical(|ui| {
+                                ui.set_min_width(84.0);
+                                if icon_button(ui, glyph, label, self.mode == i, egui::vec2(28.0, 21.0), p.selected, p.tab_indicator).clicked() { self.mode = i; }
+                                if ui.selectable_label(self.mode == i, label).clicked() { self.mode = i; }
+                            });
                         }
                     } else if self.shell.tabs.is_empty() {
                         ui.weak("Select a document in Explorer");
@@ -124,43 +191,86 @@ impl Probe {
                             }
                             1 => { ui.label("Equipment sheet • Read only"); }
                             _ => {
-                                if ui.button("Fit").clicked() { self.distance = 8.0; self.yaw = 0.6; self.pitch = 0.45; }
+                                if ui.button("Fit").clicked() { self.distance = 8.0; self.yaw = 0.6; self.pitch = 0.45; self.target = [0.0; 3]; }
                                 if ui.button("Show All").clicked() { self.visible = [true; 2]; }
-                                ui.weak("Shift+left drag: orbit • Wheel: zoom");
+                                ui.weak("Shift+left: orbit   |   Right drag: pan   |   Wheel: zoom");
                             }
                         }
                     }
                 });
             });
         }
-        egui::Panel::bottom("status").resizable(false).frame(frame(PANEL)).show(ui, |ui| {
+        egui::Panel::bottom("status").resizable(false).frame(frame(p.panel)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Ready").color(Color32::from_rgb(148, 196, 160)));
+                ui.label(RichText::new("Ready").color(p.success));
                 ui.separator(); ui.weak("Read-only preview");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.weak("M0 feasibility • not production"); });
             });
         });
-        egui::Panel::left("activity").exact_size(42.0).resizable(false).frame(frame(BAR)).show(ui, |ui| {
-            if ui.add_sized([30.0, 37.0], egui::Button::new("▤").selected(self.shell.nav && !self.shell.favorites)).on_hover_text("Explorer").clicked() {
+        egui::Panel::left("activity").exact_size(42.0).resizable(false).frame(frame(p.activity)).show(ui, |ui| {
+            if icon_button(ui, Glyph::Explorer, "Explorer", self.shell.nav && !self.shell.favorites, egui::vec2(37.0, 36.0), p.activity_selected, p.activity_indicator).clicked() {
                 if self.shell.nav && !self.shell.favorites { self.shell.nav = false; } else { self.shell.nav = true; self.shell.favorites = false; }
             }
-            if ui.add_sized([30.0, 37.0], egui::Button::new("☆").selected(self.shell.nav && self.shell.favorites)).on_hover_text("Favorites").clicked() {
+            if icon_button(ui, Glyph::Favorites, "Favorites", self.shell.nav && self.shell.favorites, egui::vec2(37.0, 36.0), p.activity_selected, p.activity_indicator).clicked() {
                 if self.shell.nav && self.shell.favorites { self.shell.nav = false; } else { self.shell.nav = true; self.shell.favorites = true; }
             }
-            if ui.add_sized([30.0, 37.0], egui::Button::new("▥").selected(self.shell.inspector)).on_hover_text("Inspector").clicked() { self.shell.inspector = !self.shell.inspector; }
+            if icon_button(ui, Glyph::Inspector, "Inspector", self.shell.inspector, egui::vec2(37.0, 36.0), p.activity_selected, p.activity_indicator).clicked() { self.shell.inspector = !self.shell.inspector; }
         });
         if self.shell.nav {
-            egui::Panel::left("explorer").default_size(246.0).size_range(150.0..=380.0).frame(frame(PANEL)).show(ui, |ui| {
+            egui::Panel::left("explorer").default_size(246.0).size_range(150.0..=380.0).frame(frame(p.panel)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong(if self.shell.favorites {"FAVORITES"} else {"PROJECT EXPLORER"});
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if ui.small_button("×").clicked() { self.shell.nav = false; } });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if icon_button(ui, Glyph::Close, "Hide panel", false, egui::vec2(17.0, 19.0), p.selected, p.tab_indicator).clicked() { self.shell.nav = false; } });
                 });
                 ui.separator();
-                if self.shell.favorites { ui.weak("Favorites persistence not implemented in this spike."); return; }
-                ui.add(egui::TextEdit::singleline(&mut self.shell.search).hint_text("Filter files..."));
-                ui.weak("Bundled fixture folder only");
-                ui.separator();
+                if self.shell.favorites {
+                    if self.shell.favorite_paths.is_empty() { ui.weak("Right-click a folder to add it here."); }
+                    for folder in self.shell.favorite_paths.clone() {
+                        let label = folder.file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string());
+                        let row = ui.push_id(&folder, |ui| ui.selectable_label(self.shell.folder == folder, label)).inner.on_hover_text(folder.display().to_string());
+                        if row.double_clicked() { self.shell.browse(folder.clone()); self.shell.favorites = false; }
+                        row.context_menu(|ui| {
+                            if ui.button("Open folder").clicked() { self.shell.browse(folder.clone()); self.shell.favorites = false; ui.close(); }
+                            if ui.button("Remove from Favorites").clicked() { self.shell.favorite_paths.retain(|p| p != &folder); ui.close(); }
+                        });
+                    }
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    if ui.small_button("Up").clicked() {
+                        if let Some(parent) = self.shell.folder.parent().map(Path::to_path_buf) { self.shell.browse(parent); }
+                    }
+                    let field = ui.add(egui::TextEdit::singleline(&mut self.shell.folder_text).hint_text("Folder path").desired_width((ui.available_width()-45.0).max(32.0)));
+                    if (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.small_button("Go").clicked() {
+                        let folder = PathBuf::from(self.shell.folder_text.trim());
+                        self.shell.browse(folder);
+                    }
+                });
+                if let Some(err) = &self.shell.folder_error { ui.label(err); }
+                ui.add(egui::TextEdit::singleline(&mut self.shell.search).hint_text("Filter..."));
                 let q = self.shell.search.to_lowercase();
+                let current = self.shell.folder.clone();
+                let label = current.file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| current.display().to_string());
+                let current_row = ui.selectable_label(false, RichText::new(label).strong()).on_hover_text(current.display().to_string());
+                current_row.context_menu(|ui| {
+                    if ui.button("Add to Favorites").clicked() { self.shell.favorite(current.clone()); ui.close(); }
+                });
+                let mut next_folder = None;
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    for folder in self.shell.folder_rows.clone() {
+                        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+                        if !name.to_lowercase().contains(&q) { continue; }
+                        let row = ui.push_id(&folder, |ui| ui.selectable_label(false, name.as_ref())).inner;
+                        if row.double_clicked() { next_folder = Some(folder.clone()); }
+                        row.context_menu(|ui| {
+                            if ui.button("Open folder").clicked() { next_folder = Some(folder.clone()); ui.close(); }
+                            if ui.button("Add to Favorites").clicked() { self.shell.favorite(folder.clone()); ui.close(); }
+                        });
+                    }
+                });
+                if let Some(folder) = next_folder { self.shell.browse(folder); }
+                ui.separator();
+                ui.weak("Preview: bundled fixtures only");
                 egui::CollapsingHeader::new("fixtures").default_open(true).show(ui, |ui| {
                     for (i, name) in LABELS.iter().enumerate() {
                         if !name.contains(&q) || !self.shell.base.join("fixtures").join(name).is_file() { continue; }
@@ -175,11 +285,11 @@ impl Probe {
             });
         }
         if self.shell.inspector {
-            egui::Panel::right("inspector").default_size(260.0).size_range(150.0..=380.0).frame(frame(PANEL)).show(ui, |ui| {
+            egui::Panel::right("inspector").default_size(260.0).size_range(150.0..=380.0).frame(frame(p.panel)).show(ui, |ui| {
                 let object_tree = !self.shell.tabs.is_empty() && self.active == 2 && !self.shell.properties;
                 ui.horizontal(|ui| {
                     ui.strong(if object_tree {"OBJECT TREE"} else {"PROPERTIES"});
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if ui.small_button("×").clicked() { self.shell.inspector = false; } });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if icon_button(ui, Glyph::Close, "Hide panel", false, egui::vec2(17.0, 19.0), p.selected, p.tab_indicator).clicked() { self.shell.inspector = false; } });
                 });
                 ui.separator();
                 if self.shell.tabs.is_empty() { ui.weak("No document selected"); return; }
@@ -209,17 +319,29 @@ impl Probe {
     }
 
     fn workspace(&mut self, ui: &mut egui::Ui, chrome: bool) {
-        egui::CentralPanel::default().frame(frame(CANVAS)).show(ui, |ui| {
+        let p = self.shell.theme.palette();
+        egui::CentralPanel::default().frame(frame(p.workspace)).show(ui, |ui| {
             if chrome {
-                ui.horizontal_wrapped(|ui| {
-                    let tabs = self.shell.tabs.clone();
-                    for id in tabs {
-                        if ui.selectable_label(id == self.active, LABELS[id]).clicked() { self.active = id; self.shell.properties = false; }
-                        if ui.small_button("×").on_hover_text(format!("Close {}", LABELS[id])).clicked() { self.shell.close(&mut self.active, id); }
-                        ui.separator();
-                    }
+                frame(p.docbar).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let tabs = self.shell.tabs.clone();
+                        for id in tabs {
+                            let active = id == self.active;
+                            let tile = egui::Frame::new().fill(if active { p.workspace } else { p.docbar })
+                                .stroke(egui::Stroke::new(1.0, p.border)).inner_margin(egui::Margin::symmetric(4, 2))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        if ui.selectable_label(active, LABELS[id]).clicked() { self.active = id; self.shell.properties = false; }
+                                        if icon_button(ui, Glyph::Close, &format!("Close {}", LABELS[id]), false, egui::vec2(17.0, 19.0), p.selected, p.tab_indicator).clicked() { self.shell.close(&mut self.active, id); }
+                                    });
+                                });
+                            if active {
+                                ui.painter().line_segment([tile.response.rect.left_top(), tile.response.rect.right_top()], egui::Stroke::new(2.0, p.tab_indicator));
+                            }
+                        }
+                    });
                 });
-                ui.separator();
+                ui.add_space(4.0);
             }
             let tabs = self.shell.tabs.clone();
             if tabs.is_empty() { ui.centered_and_justified(|ui| { ui.weak("Select a file in Explorer"); }); return; }
