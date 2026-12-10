@@ -4,7 +4,9 @@ This repository is shared by human contributors and development agents (includin
 
 ## Read before working
 
-- [Criteria](docs/CRITERIA.md): product goals and acceptance.
+- [Criteria](docs/CRITERIA.md): product goal and outcome gates K01–K06.
+- [Minimum Requirements](docs/MINIMUM-REQUIREMENTS.md): acceptance floor C01–C14, not exhaustive.
+- [Plan](docs/PLAN.md) and [Milestones](docs/MILESTONES.md): workstreams, dependencies and exit gates.
 - [Product Spec](docs/PRODUCT-SPEC.md): detailed UX and behavior.
 - [Technical Proposal](docs/TECHNICAL-PROPOSAL.md): proposed dependencies, alternatives and M0 evidence gates.
 - [Rust Skills](docs/RUST-SKILLS.md): task-specific implementation and testing guidance; load relevant sections only.
@@ -32,4 +34,4 @@ These documents are currently drafts. Do not interpret a proposed dependency as 
 
 ## Coordination
 
-Product specifications belong in this repository for all contributors. External orchestrators may maintain their own task, approval, milestone and verification records. GSA (GPT Super Agent) is an optional orchestrator; P-40BE is its project handle, not a product dependency. It maintains operational records separately; synchronize exact product document revisions before relying on an approval. Do not duplicate or silently diverge product requirements across systems. Product Spec owns detailed behavior, Criteria owns acceptance IDs, and Rust Skills references them rather than defining separate behavior. License/use class is unresolved; no new distribution license is implied.
+Product specifications belong in this repository for all contributors. External orchestrators may maintain their own task, approval, milestone and verification records. GSA (GPT Super Agent) is an optional orchestrator; P-40BE is its project handle, not a product dependency. It maintains operational records separately; synchronize exact product document revisions before relying on an approval. Do not duplicate or silently diverge product requirements across systems. Criteria owns outcome gates, Minimum Requirements owns requirement IDs, Product Spec owns detailed behavior, Plan/Milestones own delivery sequencing, and Rust Skills references these rather than defining separate behavior. Research necessary additions to the minimum baseline when evidence shows they are needed to meet Criteria; propose scope and acceptance changes for review. License/use class is unresolved; no new distribution license is implied.
