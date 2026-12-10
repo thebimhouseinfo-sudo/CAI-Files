@@ -1,0 +1,11 @@
+[package]
+name = "cai-m0-eframe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+eframe = "=0.38.0"
+
+[profile.dev]
+debug = 0

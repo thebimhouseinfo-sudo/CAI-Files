@@ -1,0 +1,11 @@
+[package]
+name = "cai-m0-ifc"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ifc-lite-processing = { version = "=33.0.0", default-features = false }
+
+[profile.dev]
+debug = 0
