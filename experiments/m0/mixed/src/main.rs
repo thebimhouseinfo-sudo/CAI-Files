@@ -13,11 +13,11 @@ fn bundle() -> Fallible<PathBuf> {
 // Production cancellation/timeouts and arbitrary document handling are NOT implemented.
 fn pdf_worker(base: &Path) -> Fallible<()> {
     let pdfium = Pdfium::new(Pdfium::bind_to_library(base.join("pdfium.dll"))?);
-    let doc = pdfium.load_pdf_from_file(base.join("fixtures/sample.pdf"), None)?;
+    let doc = pdfium.load_pdf_from_file(&base.join("fixtures/sample.pdf"), None)?;
     let page = doc.pages().get(0)?;
     let bitmap = page.render_with_config(&PdfRenderConfig::new().set_target_width(900).set_maximum_height(1200))?;
     let mut png = std::io::Cursor::new(Vec::new());
-    bitmap.as_image().write_to(&mut png, image::ImageFormat::Png)?;
+    bitmap.as_image()?.write_to(&mut png, image::ImageFormat::Png)?;
     use std::io::Write;
     std::io::stdout().lock().write_all(png.get_ref())?;
     Ok(())
@@ -79,14 +79,14 @@ impl Probe {
         let title = ["PDF | sample.pdf", "Excel | sample.xlsx", "3D | sample.glb"][index];
         ui.push_id(index, |ui| {
             let area = egui::Rect::from_min_size(ui.next_widget_position(), size);
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(area));
                 if ui.selectable_label(self.active == index, title).clicked() { self.active = index; }
                 ui.separator();
                 match index {
                     0 => {
                         let available = ui.available_size().max(egui::vec2(1.0, 1.0));
-                        let native = self.pdf.size_vec2();
+                        let native = self.pdf.resolution_vec2();
                         let scale = (available.x / native.x).min(available.y / native.y).min(1.0);
                         if ui.add(egui::Image::new((self.pdf.id(), native * scale)).sense(egui::Sense::click())).clicked() { self.active = index; }
                     }
