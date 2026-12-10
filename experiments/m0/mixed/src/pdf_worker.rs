@@ -1,18 +1,29 @@
-use std::path::Path;
+use std::{io::Read, path::Path};
+
+const MAX_PDF_BYTES: u64 = 64 * 1024 * 1024;
+
+pub fn accepts(path: &Path) -> bool {
+    path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
+}
 use pdfium_render::prelude::*;
 
-pub fn render(base: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub fn render(base: &Path, source: &Path, index: u16) -> Result<(), Box<dyn std::error::Error>> {
+    if !source.is_absolute() || !accepts(source) || !std::fs::symlink_metadata(source)?.is_file() {
+        return Err("PDF source must be an absolute path to a regular PDF file".into());
+    }
+    // Read the selected immutable buffer for this render; never write the source.
+    let mut bytes = Vec::new();
+    std::fs::File::open(source)?.take(MAX_PDF_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_PDF_BYTES { return Err("PDF exceeds the 64 MiB preview limit".into()); }
     eprintln!("pdf: bind DLL");
     let bindings = Pdfium::bind_to_library(base.join("pdfium.dll"))?;
     eprintln!("pdf: initialize");
     let pdfium = Pdfium::new(bindings);
-    // Owned buffer bypasses FPDF custom file-access callbacks. Bounded fixture only.
-    eprintln!("pdf: read source bytes");
-    let bytes = std::fs::read(base.join("fixtures/sample.pdf"))?;
+    // Owned buffer bypasses FPDF custom file-access callbacks.
     eprintln!("pdf: load owned buffer ({} bytes)", bytes.len());
     let doc = pdfium.load_pdf_from_byte_vec(bytes, None)?;
     eprintln!("pdf: get page");
-    let page = doc.pages().get(0)?;
+    let page = doc.pages().get(index)?;
     eprintln!("pdf: rasterize");
     let bitmap = page.render_with_config(&PdfRenderConfig::new().set_target_width(900).set_maximum_height(1200))?;
     eprintln!("pdf: convert raster");

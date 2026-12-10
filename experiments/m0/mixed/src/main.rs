@@ -20,14 +20,9 @@ fn cpu_model(base: &Path) -> Fallible<td::CpuModel> {
     let mut assets = three_d_asset::io::load(&[&p])?;
     Ok(assets.deserialize(&p)?)
 }
+mod pdf_preview;
 fn raster(base: &Path) -> Fallible<image::RgbaImage> {
-    let exe = std::env::current_exe()?;
-    let result = std::process::Command::new(exe).arg("--pdf-worker").output()?;
-    if !result.status.success() { return Err(format!("PDF worker exit {:?}: {}", result.status.code(), String::from_utf8_lossy(&result.stderr)).into()); }
-    let img = image::load_from_memory(&result.stdout)?.to_rgba8();
-    if img.width() == 0 || img.height() == 0 { return Err("empty raster".into()); }
-    let _ = base;
-    Ok(img)
+    pdf_preview::raster(&base.join("fixtures/sample.pdf"), 0).map_err(Into::into)
 }
 fn check(base: &Path) -> Fallible<()> {
     let rows = workbook(base)?;
@@ -170,8 +165,22 @@ impl eframe::App for Probe {
 }
 fn run() -> Fallible<()> {
     let base = bundle()?;
-    match std::env::args().nth(1).as_deref() {
-        Some("--pdf-worker") => pdf_worker::render(&base),
+    let mut args = std::env::args_os().skip(1);
+    let verb = args.next();
+    match verb.as_deref().and_then(|v| v.to_str()) {
+        Some("--pdf-worker" | "--pdf-preview-check") => {
+            let path = args.next().map(PathBuf::from).ok_or("expected PDF path")?;
+            let page: u16 = args.next().ok_or("expected zero-based page number")?
+                .to_str().ok_or("invalid page number")?.parse()?;
+            if args.next().is_some() { return Err("unexpected PDF argument".into()); }
+            if verb.as_deref().and_then(|v| v.to_str()) == Some("--pdf-worker") {
+                pdf_worker::render(&base, &path, page)
+            } else {
+                let img = pdf_preview::raster(&path, page)?;
+                println!("PASS: selected PDF page {page} raster={}x{}", img.width(), img.height());
+                Ok(())
+            }
+        }
         Some("--self-test") => check(&base),
         _ => {
             eframe::run_native("CAI M0 Mixed", eframe::NativeOptions {
