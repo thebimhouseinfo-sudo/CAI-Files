@@ -1,40 +1,116 @@
-# Project Criteria — CAI-Files
+# CAI — Phase 1 Criteria (CAI-Files)
 
-Status: DRAFT (not Human-approved)
-Project ID: 01a25e2a-c6f0-7a7f-8247-1d0dca8940be
+Status: DRAFT — not Human-approved.
+GSA project ID: 01a25e2a-c6f0-7a7f-8247-1d0dca8940be (optional orchestration record, not a product dependency).
 
-## GOAL / WHY
-CAI is the final product and common native Rust framework. CAI-Files is its first practical delivery phase/package, usable immediately for daily file management and integrated engineering document/model viewing. Eliminate repetitive launching of separate software. Design shared contracts and ownership for future DWG creation, IFC editing and other CAI packages without implementing those future features in this phase.
+## Goal / why
 
-## Product/use
-Use class: UNDECIDED (personal/internal/commercial not fixed).
-Current scale: single-user local desktop, local disks, accessible network and mounted cloud drives.
-Future scale committed by Human: common CAI framework with separately integrated DWG creation, IFC and future AI modules. CAI-Files is a feature package, not the global framework identity. Estimate architectural extension cost and verify dependency direction early; avoid speculative implementation.
+CAI is the final product and common native Rust engineering framework.
+CAI-Files is its first practical delivery package: daily file management and integrated read-only engineering document/model viewing.
+Reuse shared components for future DWG creation, IFC editing and AI modules without implementing those features now.
+Prioritize existing libraries, engines and reusable source modules over new generic implementations.
+The product is a single-user local desktop application supporting accessible local disks, network and mounted cloud drives.
+
+Use class and distribution license are unresolved; see [OD01](OPEN-DECISIONS.md#od01--use-class-and-license).
+Detailed UX is canonical in [Product Spec](PRODUCT-SPEC.md); this document defines acceptance scope, not duplicate event algorithms.
+Open decisions are centralized in [Open Decisions](OPEN-DECISIONS.md).
 
 ## WHAT / Acceptance
-- C01 Native desktop Rust shell, no HTML/Electron frontend. VS Code-like Activity Bar and extensible module registry; navigation left, context-sensitive inspector panel right (Object Tree by default for IFC, Properties on demand), multiple document tabs, one focused/active document and one or multiple visible canvases according to the View layout; resize/collapse/hide ribbon and panels, full-screen reading with state restoration.
-- C02 Ordinary filesystem discovery (drives, folders, mounted/network paths according to OS access), expandable filesystem tree with direct parent/child navigation (no separate folder-history navigation or Back/Forward/Up shortcuts required), refresh/watch, search, natural sorting by name/date created/date modified/type/size, ascending/descending, folders-first, hidden visibility.
-- C03 Pin = focus-only: selected folder becomes visible root, unrelated parents/siblings hidden; unpin restores prior browsing state. No permission change, no automatic Favorite. Favorites module persistent, explicit Add/Remove; clicking favorite opens its tree.
-- C04 Single click file replaces active canvas/tab; context View in New Tab explicitly creates tab; existing tab identity/state retained. Right-click itself never replaces canvas. Open uses native association, Open With where OS supports. File context operations rename/copy/cut/paste/move/delete/copy path/properties; multi-select according to C13, drag-drop, OS clipboard. Folder context omits Open and View in New Tab, offers New, Pin and Add to Favorites. Deletion goes to Trash/Recycle Bin by default, errors/collisions surfaced, no silent overwrite.
-- C05 Folder row + and folder context New share destination and actions. Only folder, shortcut, TXT, HTML and Word/Excel/PowerPoint types discovered from installed/registered OS creation capabilities. No DWG/IFC/PDF or other specialist product creation in Explorer New. Actual file formats valid; unavailable types not fabricated.
-- C06 Contextual collapsible ribbon follows active file. PDF/image: zoom at cursor, pan, rotate view, fit, page selection for PDF; highlight = transparent filled region without border; rectangle = border only/no fill; leader text with arrow; standalone text; undo; region snapshot clipboard/export. Markup stays in document coordinates, original unchanged.
-- C07 Excel read-first: select/copy cells or ranges, sheets, zoom, hide/unhide row/column, filter/clear, search, highlight selected ranges. No workbook editing or recalculation. Word/PowerPoint read-first page/slide navigation, search/copy where renderer supports, zoom and snapshot. TXT/HTML read-first; HTML Code and Render modes; no arbitrary local access/network/scripts by default in renderer.
-- C08 Source bytes untouched by viewers and markup; view/review state separate and scoped per document; tab switching preserves view state; deliberate OS filesystem operations remain distinct. Unsupported/locked/corrupt documents produce useful fallback and Open externally; no fake rendering.
-- C09 Native UX performance: no blocking UI on directory enumeration or heavy rendering; cancel obsolete previews, bounded cache, no uncaught crash on common I/O failures. Quantitative budgets proposed separately after target hardware baseline.
-- C10 Verification: real disposable files and Windows native runtime for Windows claim; macOS separately verified if included. Static, mock, and native evidence labeled. No production implementation or PASS implied by HTML reference.
 
-- C11 Framework identity and extensibility: generic app shell, document/session contracts, module registry, command/ribbon dispatch, viewport/camera/render abstractions, properties, common services and storage namespaces use CAI or neutral names, never CAI-Files as a universal prefix. Reserve cai-files naming for Explorer-specific browsing, focus, favorites, filesystem UX/package. Separate reusable 2D/3D viewers and format adapters from Explorer; future DWG creation/IFC authoring can integrate without depending on Explorer or renaming shared APIs. Repo name CAI-Files may remain. Planner must budget extension seams and prove a minimal separate module can register a viewer/commands/properties without shell rewrite; no implementation of future editors required.
-- C12 Phase-one lightweight native 3D quick view includes IFC and GLB (binary glTF); open in same active canvas or explicit new tab. Baseline interactions: orbit, pan, zoom, fit model, orientation, snapshot; actual geometry, not a thumbnail or fake bounding-box-only preview. Standalone Open/View of IFC never requires Import or Link into a CAI project. Use the same reusable CAI scene/render/camera/picking/visibility components intended for CAI for BIM, not a separate simplified IFC pipeline. Preserve stable source object identities for selection and basic hide/show (Hide Selected, Show All; Isolate Selected proposed as convenient complement), with visibility and selection scoped to the current view and no source mutations. Use the flat dynamic 3×3 View Pad from CAI Native Demo v0.10.2: current orientation center, orthographic neighboring faces and isometric corner controls, not a rendered 3D cube. Preserve demo gesture semantics: wheel zoom anchored at pointer, middle-button drag pan, Shift+left drag orbit with selection-center or viewport pivot, no automatic fit or zoom reset during orbit; explicit Fit command. Top North Up control from reference where applicable. Default 3D pointer behavior is selection: unmodified left click picks an object, unmodified left-button drag performs rectangular multi-object selection (not pan or orbit); Shift+left drag remains orbit and middle-button drag remains pan. IFC Object Tree replaces Properties as the default right-hand inspector, derived from source IFC object classes/catalog rather than a hard-coded category list. Users can hide/show individual objects and entire categories, with tree visibility state synchronized to the viewport. Properties is explicitly invoked via the right-panel Properties button or file context menu Properties; file properties are available without requiring a model selection. Read-only selected-object properties remain available on demand, and selection must not automatically switch away from Object Tree. Detailed property coverage and selection rectangle inclusion policy to be specified. Reuse the same inspector, selection and visibility contracts for CAI for BIM. Viewer visibility and selection must be reusable for future BIM authoring; no Link/Import/edit prerequisite. Read-only source; no IFC/DWG creation, model editing, coordination or conversion deliverable. Preserve units/placement/scale; handle unsupported entities/features and parse failures explicitly. Use bounded async loading/rendering, cancellation, and honest fidelity/performance limits. Additional 3D formats only after explicit scope decision or demonstrated low-cost compatibility.
+### C01 — Native shell
+- C01.1 Native Rust desktop shell; no HTML/Electron application frontend.
+- C01.2 Extensible Activity Bar/module registry, navigation left, contextual inspector right, document tabs and one active document.
+- C01.3 Panels resize, collapse and hide; ribbon independently hideable; fullscreen reading restores prior state.
+- C01.4 View layout follows C14; fixed shared shell regions are sufficient in Phase 1, without free-form docking.
 
-- C13 Shared CAI selection interaction contract: across Explorer files/folders, IFC objects and future CAD/BIM objects, Ctrl+left click adds exactly the clicked item to the current selection; Ctrl+right click removes exactly the clicked item. Both operations are idempotent (not toggle), preserve the other selected items, and do not open documents, replace active canvas, invoke context menus, or change source data. Unmodified click/drag and navigation gestures retain their respective domain behavior; ordinary right click retains context menu. Use common selection intents with domain-specific targets/hit testing and per-context selection state; future editors adopt the same contract. Shift+left drag in 3D remains orbit; Explorer also supports conventional contiguous range selection via Shift+click and Shift+Up/Down (including repeated extension/shrink from a stable anchor), ordinary keyboard navigation, Ctrl+A within the focused file list/tree and Esc to clear selection. Range order follows currently visible sorted tree rows, including folders where selectable; collapsed/filtered-out rows are excluded. Selection-only modified gestures must not change active document or open context menus. These conventional file gestures coexist with CAI Ctrl+left add/Ctrl+right remove. This supersedes the previous 3D Shift+click multi-select reference as the standard add/remove mechanism.
+### C02 — Tree-first filesystem
+- C02.1 Browse OS-accessible local, network and mounted roots through an expandable tree; no separate Back/Forward/Up history or shortcuts.
+- C02.2 Refresh/watch, search, hidden-file visibility and sibling natural sorting by name, created/modified date, type and size, ascending/descending, folders-first.
+- C02.3 Cloud placeholders follow the explicit hydration/preview policy in Product Spec; metadata listing must avoid unintended download where OS capabilities permit.
 
-- C14 Shared CAI View ribbon tab: available independently of the file-type contextual tools. Phase one supports exactly Single View, Tile Vertical (all open document tabs side by side in columns), and Tile Horizontal (all open document tabs stacked in rows), in tab order. No Cascade or arbitrary docking/grid editor is required. Tiling changes presentation only, never duplicates/reopens/closes documents or resets per-document camera, page, sheet, selection, visibility or review state. Exactly one pane remains active for contextual tools, inspector and keyboard routing; clicking another pane makes that document active. Single View returns to the active document and retains all other open tabs. Reuse layout manager for future CAD/BIM views, without implementing future editor functions. Handle pane resize, zero/one tab and many open tabs without losing documents or blocking UI.
+### C03 — Focus and Favorites
+- C03.1 Pin focuses the selected root without permission changes; Unpin restores prior tree/selection state.
+- C03.2 Favorites are persistent and explicitly added/removed; choosing one focuses its tree. Pin never implicitly adds a Favorite.
 
-## Environment and trust boundaries
-Rust native GUI. Windows x64 first is proposed; macOS secondary portability proposed (scope/order not approved). No embedded web runtime for application shell; isolated rendering of HTML documents only. No administrator privilege escalation, system settings, disk management, drivers or system-shell replacement. CAD/BIM authoring/editing (not quick viewing), floor navigation, AI/chat, job monitor, specialty New are out of scope.
+### C04 — File interaction and operations
+- C04.1 Ordinary file click replaces the active document view or activates an already-open tab; explicit View in New Tab adds a tab.
+- C04.2 Selection-only gestures and ordinary right-click do not change the canvas; review data cannot be silently lost on replacement or close (C08).
+- C04.3 Open/Open With delegate to OS associations where available. Folder context omits Open and View in New Tab.
+- C04.4 Rename, copy, cut, paste, move, delete, copy path, properties, multi-select (C13), OS clipboard and drag/drop.
+- C04.5 Trash/Recycle Bin by default; show collisions/errors and never silently overwrite or permanently delete. Ordinary filesystem permission boundaries apply.
+
+### C05 — New
+- C05.1 Folder-row + and folder context New share destination and actions.
+- C05.2 Only Folder, Shortcut, TXT, HTML, and viable OS-registered Word/Excel/PowerPoint creation capabilities.
+- C05.3 Valid actual formats only; no fabricated Office files or specialist DWG/IFC/PDF creation.
+
+### C06 — PDF and image
+- C06.1 Contextual ribbon: cursor-anchored zoom, pan, rotate view, fit, PDF page selection.
+- C06.2 Highlight transparent fill/no border; rectangle border/no fill; leader arrow/text and standalone text.
+- C06.3 Undo review action, region snapshot to clipboard/export; review geometry in document coordinates, not changes to source.
+- C06.4 Redo scope is an explicit open decision (OD08).
+
+### C07 — Office, TXT, HTML
+- C07.1 Excel: sheets, cell/range selection and copy, zoom, hide/unhide rows and columns, filter/clear, search, highlight; no cell edits or recalculation.
+- C07.2 Word/PowerPoint: page/slide navigation, zoom, search/copy where renderer supports, snapshot; fidelity and supported extensions are evaluated at M0 (OD04).
+- C07.3 TXT/HTML read-only; HTML Code and Render with isolated rendering; no arbitrary scripts/network/local access by default.
+
+### C08 — Source safety and document lifecycle
+- C08.1 Viewers and review overlays never change original bytes; explicit file-management actions are separate.
+- C08.2 Document, view, pane and review identities remain distinct; preserve page/sheet/camera/selection/visibility and review data across switching/layout.
+- C08.3 Replacement or close must preserve unsaved review state or require an explicit save/discard/cancel decision; no silent loss.
+- C08.4 Unsupported/locked/corrupt sources show useful failure and explicit Open externally. Track known rename/move/source changes without applying stale review geometry to a different version.
+
+### C09 — Responsiveness and fault containment
+- C09.1 Avoid blocking UI for enumeration, decoding or rendering; cancel obsolete jobs and bound caches.
+- C09.2 Recover from routine I/O failure; malformed/oversized documents and native engine failure must not silently lose review or bring down the entire UI where isolation is feasible.
+- C09.3 M0 must test risky native decoder/geometry/conversion process isolation or justify alternative with fault-injection evidence.
+- C09.4 Provisional measurable performance budgets and target fixtures are in OD06; final values require native baseline and review.
+
+### C10 — Evidence
+- C10.1 Real disposable files and native Windows runtime for Windows claims; macOS separately verified if included.
+- C10.2 Label mock/static/native evidence accurately; HTML references are UX fixtures, not production evidence.
+- C10.3 Record actual hardware/build/runtime, supported formats, limitations, resource measurements and source hash checks.
+
+### C11 — Framework identity and extensibility
+- C11.1 Shared shell, document/view/session, layout, command/ribbon, rendering/viewport, selection, properties and platform services use CAI or neutral names.
+- C11.2 Reserve cai-files names for Explorer-specific UX. No shared service or future editor depends on Explorer.
+- C11.3 Register an independent viewer/activity/commands/inspector module without shell rewrite; budget future integration seams, not speculative CAD/BIM editor implementations.
+- C11.4 Reuse existing libraries, eligible upstream modules and thin adapters first; document and test any custom-engine exception.
+
+### C12 — Shared lightweight native 3D quick view
+- C12.1 IFC and GLB actual supported geometry, correct units/placements/scale; standalone view without Link or Import; no authoring or coordination.
+- C12.2 Reuse the IFC geometry adapter, scene, renderer, camera, picking and visibility interfaces planned for CAI for BIM.
+- C12.3 Flat dynamic 3×3 View Pad, orthographic/isometric directions, Top North Up where applicable, orbit/pan/zoom/fit/snapshot per reference and Product Spec.
+- C12.4 Ordinary left click and drag select; navigation and modified-selection gestures per C13 and Product Spec.
+- C12.5 IFC Object Tree by default in right inspector, actual source entity classes/types and stable object identity, object/category hide/show and Show All, synchronized with viewport.
+- C12.6 File Properties explicitly via right-panel action or file context menu; selected object properties available on demand; selection does not auto-switch panel.
+- C12.7 Camera, selection and visibility per view; source remains immutable. Async bounded loading, explicit unsupported representation/failure reporting.
+- C12.8 Additional formats, geometry/schema coverage, property depth and Isolate details remain in OD04/OD05.
+
+### C13 — Shared selection interaction
+- C13.1 On Windows, Ctrl+left click adds one item; Ctrl+right click removes one item. Idempotent, no toggle. macOS mapping proposed in OD03.
+- C13.2 Apply to Explorer, IFC/GLB selectable objects, Object Tree and future CAD/BIM; common intents with domain-scoped selection and distinct active document.
+- C13.3 Modified selection does not open/replace documents, invoke context menu or modify source; ordinary right click keeps context menu.
+- C13.4 Explorer Shift+click and Shift+Up/Down select contiguous visible sorted rows from a stable anchor; Ctrl+A/Esc are focus-scoped.
+- C13.5 Plain click/drag and navigation remain context-specific; 3D Shift+left drag orbits. Gesture disambiguation and native drag-copy behavior in Product Spec.
+
+### C14 — Shared View ribbon and layout
+- C14.1 Permanent View tab with exactly Single View, Tile Vertical (columns), Tile Horizontal (rows).
+- C14.2 All open tabs in order; no Cascade or arbitrary document docking/grid editor.
+- C14.3 Exactly one active pane for contextual commands, inspector and keyboard routing; changing layout preserves every session and view state.
+- C14.4 Single View shows active view while retaining other tabs; handle resize, zero/one/many tabs; avoid blocking UI.
+- C14.5 Shared layout manager reusable for future CAD/BIM views.
+
+## Environment and boundaries
+
+Windows x64 first, macOS portability secondary are proposed (OD02).
+No administrator escalation, OS settings/disk management/drivers, system-shell replacement.
+No CAD/BIM authoring, floor navigation, AI/chat, job monitor or specialist New in Phase 1.
+HTML document rendering is the only isolated WebView exception to native shell.
 
 ## Approval
-Human decision: PENDING
-Technical Advisor: INACTIVE until Human requests initial Criteria approval or material approved Criteria change.
-Advisor consultation: PENDING Human confirmation.
-Planner updates this SAME file on Human choice; no auto-promotion or inferred approval.
+
+Human decision: PENDING.
+Technical Advisor consultation for first Criteria approval: PENDING.
+No implicit approval, implementation authorization or verified native capability.
