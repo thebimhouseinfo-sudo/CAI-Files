@@ -1,5 +1,5 @@
 //! Metadata-only directory discovery for the native Explorer.
-use std::{io, path::{Path, PathBuf}};
+use std::{cmp::Ordering, io, path::{Path, PathBuf}};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Kind { Folder, File, LinkOrOther }
@@ -22,8 +22,32 @@ pub(super) fn children(path: &Path) -> io::Result<Vec<Entry>> {
         let kind = if ty.is_dir() { Kind::Folder } else if ty.is_file() { Kind::File } else { Kind::LinkOrOther };
         out.push(Entry { path: entry.path(), name: entry.file_name().to_string_lossy().into_owned(), kind });
     }
-    out.sort_by_cached_key(|entry| (entry.kind != Kind::Folder, entry.name.to_lowercase(), entry.path.clone()));
-    Ok(out)
+    let mut keyed: Vec<_> = out.into_iter().map(|e| (e.name.to_lowercase(), e)).collect();
+    keyed.sort_unstable_by(|(a, ea), (b, eb)| (ea.kind != Kind::Folder).cmp(&(eb.kind != Kind::Folder))
+        .then_with(|| natural_cmp(a.as_bytes(), b.as_bytes())).then_with(|| ea.path.cmp(&eb.path)));
+    Ok(keyed.into_iter().map(|(_, e)| e).collect())
+}
+
+// Compare ASCII digit runs by value, without parsing an integer or depending on locale.
+// Ties (including zero-padded numbers) use the original path at the caller.
+fn natural_cmp(mut a: &[u8], mut b: &[u8]) -> Ordering {
+    while let (Some(&first_a), Some(&first_b)) = (a.first(), b.first()) {
+        let ord = if first_a.is_ascii_digit() && first_b.is_ascii_digit() {
+            let an = a.iter().take_while(|x| x.is_ascii_digit()).count();
+            let bn = b.iter().take_while(|x| x.is_ascii_digit()).count();
+            let ar = &a[..an];
+            let br = &b[..bn];
+            let ar = &ar[ar.iter().take_while(|&&x| x == b'0').count()..];
+            let br = &br[br.iter().take_while(|&&x| x == b'0').count()..];
+            a = &a[an..]; b = &b[bn..];
+            ar.len().cmp(&br.len()).then_with(|| ar.cmp(br))
+        } else {
+            a = &a[1..]; b = &b[1..];
+            first_a.cmp(&first_b)
+        };
+        if ord != Ordering::Equal { return ord; }
+    }
+    a.len().cmp(&b.len())
 }
 
 #[cfg(test)]
@@ -48,4 +72,14 @@ mod tests {
     fn rejects_relative_paths() {
         assert_eq!(children(Path::new(".")).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
+    #[test]
+    fn compares_digit_runs_without_integer_overflow() {
+        assert_eq!(natural_cmp(b"plan 2", b"plan 10"), Ordering::Less);
+        assert_eq!(natural_cmp(b"r002b", b"r2a"), Ordering::Greater);
+        assert_eq!(natural_cmp(b"r002a", b"r2a"), Ordering::Equal);
+        assert_eq!(natural_cmp(b"rev99999999999999999999999", b"rev100000000000000000000000"), Ordering::Less);
+        assert_eq!(natural_cmp(b"plan1", b"plan10"), Ordering::Less);
+        assert_eq!(natural_cmp(b"f2-a", b"f2-b"), Ordering::Less);
+    }
+
 }

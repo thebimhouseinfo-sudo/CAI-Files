@@ -109,7 +109,7 @@ impl Shell {
         out.browse(folder);
         out
     }
-    fn browse(&mut self, folder: PathBuf) {
+    fn browse(&mut self, folder: PathBuf) -> bool {
         match folder_tree::children(&folder) {
             Ok(entries) => {
                 self.folder_rows.clear();
@@ -117,8 +117,12 @@ impl Shell {
                 self.folder_error = None;
                 self.folder_text = folder.to_string_lossy().into_owned();
                 self.folder = folder;
+                true
             }
-            Err(err) => self.folder_error = Some(format!("Cannot open folder: {err}")),
+            Err(err) => {
+                self.folder_error = Some(format!("Cannot open {}: {err}", folder.display()));
+                false
+            }
         }
     }
     fn tree(&mut self, ui: &mut egui::Ui, folder: &Path, active: &mut usize, q: &str, depth: usize) {
@@ -425,13 +429,17 @@ impl Probe {
                 });
                 ui.separator();
                 if self.shell.favorites {
+                    if let Some(err) = &self.shell.folder_error { ui.label(err); }
                     if self.shell.favorite_paths.is_empty() { ui.weak("Right-click a folder to add it here."); }
                     for folder in self.shell.favorite_paths.clone() {
                         let label = folder.file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string());
                         let row = ui.push_id(&folder, |ui| ui.selectable_label(self.shell.folder == folder, label)).inner.on_hover_text(folder.display().to_string());
-                        if row.clicked() { self.shell.browse(folder.clone()); self.shell.favorites = false; }
+                        if row.clicked() && self.shell.browse(folder.clone()) { self.shell.favorites = false; }
                         row.context_menu(|ui| {
-                            if ui.button("Focus folder").clicked() { self.shell.browse(folder.clone()); self.shell.favorites = false; ui.close(); }
+                            if ui.button("Focus folder").clicked() {
+                                if self.shell.browse(folder.clone()) { self.shell.favorites = false; }
+                                ui.close();
+                            }
                             if ui.button("Remove from Favorites").clicked() { self.shell.favorite_paths.retain(|p| p != &folder); ui.close(); }
                         });
                     }
@@ -633,6 +641,20 @@ mod tests {
         shell.close(&mut active, 1);
         assert_eq!(shell.raster_zoom(1), 1.0);
         assert_eq!(active, 0);
+    }
+
+    #[test]
+    fn inaccessible_favorite_does_not_replace_folder() {
+        let root = std::env::temp_dir();
+        let mut shell = Shell::new(&root, Mode::Dark, None);
+        assert!(shell.browse(root.clone()));
+        shell.favorites = true;
+        let inaccessible = PathBuf::from("relative-favorite");
+        shell.favorite(inaccessible.clone());
+        assert!(!shell.browse(inaccessible.clone()));
+        assert_eq!(shell.folder, root);
+        assert_eq!(shell.favorite_paths, vec![inaccessible]);
+        assert!(shell.folder_error.is_some());
     }
 
 }
