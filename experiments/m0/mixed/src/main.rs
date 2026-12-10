@@ -43,7 +43,9 @@ fn check(base: &Path) -> Fallible<()> {
 }
 
 struct Scene { context: td::Context, model: td::Model<td::ColorMaterial> }
+mod shell;
 struct Probe {
+    shell: shell::Shell,
     mode: usize,
     active: usize,
     rows: Vec<Vec<String>>,
@@ -62,7 +64,8 @@ impl Probe {
         let cpu = cpu_model(base)?;
         let context = td::Context::from_gl_context(cc.gl.as_ref().ok_or("glow context unavailable")?.clone())?;
         let model = td::Model::<td::ColorMaterial>::new(&context, &cpu)?;
-        Ok(Self { mode: 1, active: 2, rows, pdf, scene: Arc::new(egui::mutex::Mutex::new(Scene { context, model })), yaw: 0.6, pitch: 0.45, distance: 8.0, visible: [true; 2] })
+        cc.egui_ctx.set_visuals(shell::visuals());
+        Ok(Self { shell: shell::Shell::new(base), mode: 0, active: 0, rows, pdf, scene: Arc::new(egui::mutex::Mutex::new(Scene { context, model })), yaw: 0.6, pitch: 0.45, distance: 8.0, visible: [true; 2] })
     }
     fn pane(&mut self, ui: &mut egui::Ui, index: usize, size: egui::Vec2) {
         let title = ["PDF | sample.pdf", "Excel | sample.xlsx", "3D | sample.glb"][index];
@@ -70,14 +73,19 @@ impl Probe {
             let area = egui::Rect::from_min_size(ui.next_widget_position(), size);
             ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(area));
-                if ui.selectable_label(self.active == index, title).clicked() { self.active = index; }
-                ui.separator();
+                ui.set_min_size(size);
+                if self.mode != 0 {
+                    if ui.selectable_label(self.active == index, title).clicked() { self.active = index; }
+                    ui.separator();
+                }
                 match index {
                     0 => {
                         let available = ui.available_size().max(egui::vec2(1.0, 1.0));
                         let native = self.pdf.resolution_vec2();
-                        let scale = (available.x / native.x).min(available.y / native.y).min(1.0);
-                        if ui.add(egui::Image::new((self.pdf.id(), native * scale)).sense(egui::Sense::click())).clicked() { self.active = index; }
+                        let scale = (available.x / native.x).min(available.y / native.y).min(1.0) * self.shell.pdf_zoom();
+                        egui::ScrollArea::both().show(ui, |ui| {
+                            if ui.add(egui::Image::new((self.pdf.id(), native * scale)).sense(egui::Sense::click())).clicked() { self.active = index; }
+                        });
                     }
                     1 => {
                         egui::ScrollArea::both().show(ui, |ui| {
@@ -90,14 +98,9 @@ impl Probe {
                         });
                     }
                     _ => {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.checkbox(&mut self.visible[0], "AHU");
-                            ui.checkbox(&mut self.visible[1], "FCU");
-                            if ui.button("Fit").clicked() { self.distance = 8.0; self.yaw = 0.6; self.pitch = 0.45; }
-                        });
-                        let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::click_and_drag());
+                         let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::click_and_drag());
                         if response.clicked() || response.dragged() { self.active = index; }
-                        if response.dragged() {
+                        if response.dragged() && ui.input(|i| i.modifiers.shift) {
                             let d = response.drag_motion();
                             self.yaw += d.x * 0.008;
                             self.pitch = (self.pitch + d.y * 0.008).clamp(-1.4, 1.4);
@@ -134,31 +137,7 @@ impl Probe {
 }
 impl eframe::App for Probe {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("CAI | M0 Mixed Viewer Spike");
-            ui.label("Bundled test fixtures only • Native Rust • not production");
-            ui.horizontal(|ui| {
-                for (i, label) in ["Single View", "Tile Vertical", "Tile Horizontal"].iter().enumerate() {
-                    ui.selectable_value(&mut self.mode, i, *label);
-                }
-                ui.separator();
-                for (i, label) in ["PDF", "Excel", "3D"].iter().enumerate() { ui.selectable_value(&mut self.active, i, *label); }
-            });
-            ui.separator();
-            let available = ui.available_size().max(egui::vec2(1.0, 1.0));
-            let gap = ui.spacing().item_spacing;
-            match self.mode {
-                0 => self.pane(ui, self.active, available),
-                1 => { ui.horizontal_top(|ui| {
-                    let size = egui::vec2(((available.x-2.0*gap.x)/3.0).max(1.0), available.y);
-                    for i in 0..3 { self.pane(ui, i, size); }
-                }); }
-                _ => {
-                    let size = egui::vec2(available.x, ((available.y-2.0*gap.y)/3.0).max(1.0));
-                    for i in 0..3 { self.pane(ui, i, size); }
-                }
-            }
-        });
+        self.shell_frame(ui);
     }
 }
 fn run() -> Fallible<()> {
