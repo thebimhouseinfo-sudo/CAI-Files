@@ -1,0 +1,16 @@
+# Rust build outputs and local caches
+/target/
+**/target/
+*.log
+*.tmp
+*.swp
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+# App-generated local artifacts (never commit customer source files)
+/.cache/
+/artifacts/local/
