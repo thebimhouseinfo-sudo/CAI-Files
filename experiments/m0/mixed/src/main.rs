@@ -77,7 +77,7 @@ impl Probe {
                 ui.set_clip_rect(ui.clip_rect().intersect(area));
                 ui.set_min_size(size);
                 if self.mode != 0 {
-                    if ui.selectable_label(self.active == index, title.as_str()).clicked() { self.active = index; }
+                    if ui.selectable_label(self.active == index, title.as_str()).clicked() { self.shell.activate(&mut self.active, index); }
                     ui.separator();
                 }
                 match index {
@@ -86,14 +86,14 @@ impl Probe {
                         let native = self.pdf.resolution_vec2();
                         let scale = (available.x / native.x).min(available.y / native.y).min(1.0) * self.shell.pdf_zoom();
                         egui::ScrollArea::both().show(ui, |ui| {
-                            if ui.add(egui::Image::new((self.pdf.id(), native * scale)).sense(egui::Sense::click())).clicked() { self.active = index; }
+                            if ui.add(egui::Image::new((self.pdf.id(), native * scale)).sense(egui::Sense::click())).clicked() { self.shell.activate(&mut self.active, index); }
                         });
                     }
                     1 => {
                         egui::ScrollArea::both().show(ui, |ui| {
                             egui::Grid::new("sheet").striped(true).show(ui, |ui| {
                                 for row in &self.rows {
-                                    for value in row { if ui.selectable_label(false, value).clicked() { self.active = index; } }
+                                    for value in row { if ui.selectable_label(false, value).clicked() { self.shell.activate(&mut self.active, index); } }
                                     ui.end_row();
                                 }
                             });
@@ -101,7 +101,7 @@ impl Probe {
                     }
                     2 => {
                         let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::click_and_drag());
-                        if response.clicked() || response.dragged() { self.active = index; }
+                        if response.clicked() || response.dragged() { self.shell.activate(&mut self.active, index); }
                         if response.dragged_by(egui::PointerButton::Secondary) {
                             let d = response.drag_motion();
                             let height = rect.height().max(1.0);
@@ -143,7 +143,15 @@ impl Probe {
                         });
                     }
                     _ => {
-                        if let Some(body) = self.shell.text(index) {
+                        if let Some(pdf) = self.shell.pdf(index) {
+                            let native = pdf.resolution_vec2();
+                            let available = ui.available_size().max(egui::vec2(1.0, 1.0));
+                            let scale = (available.x / native.x).min(available.y / native.y).min(1.0);
+                            let size = native * scale;
+                            if ui.add(egui::Image::new((pdf.id(), size)).sense(egui::Sense::click())).clicked() {
+                                self.shell.activate(&mut self.active, index);
+                            }
+                        } else if let Some(body) = self.shell.text(index) {
                             egui::ScrollArea::both().show(ui, |ui| {
                                 ui.add(egui::Label::new(egui::RichText::new(body).monospace()).selectable(true));
                             });
