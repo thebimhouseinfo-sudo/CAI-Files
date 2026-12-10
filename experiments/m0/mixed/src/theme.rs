@@ -60,7 +60,7 @@ impl Mode {
                 menu: rgb(0x27292d), ribbon: rgb(0x33363b), toolbar: rgb(0x292c31),
                 activity: rgb(0x292b30), activity_selected: rgb(0x35383e),
                 docbar: rgb(0x26292d), status: rgb(0x25282d), workspace: rgb(0x171b20),
-                border: rgb(0x3b3d42), primary: rgb(0xd7dbe0), secondary: rgb(0x929aa3),
+                border: rgb(0x3b3d42), primary: rgb(0xd7dbe0), secondary: rgb(0xa5adb6),
                 accent: rgb(0x6ba5dc), success: rgb(0x94c4a0), hover: rgb(0x3b4047),
                 selected: rgb(0x37414d), selected_text: rgb(0xe3efff), tab_indicator: rgb(0x8bb4da),
                 activity_indicator: rgb(0x8ab5db),
@@ -177,9 +177,10 @@ mod tests {
         }
         for mode in [Mode::Dark, Mode::Light] {
             let p = mode.palette();
-            for bg in [p.background, p.panel, p.header, p.menu, p.ribbon, p.toolbar, p.activity, p.docbar, p.status, p.workspace] {
+            for bg in [p.background, p.panel, p.header, p.menu, p.ribbon, p.toolbar, p.activity, p.activity_selected,
+                p.docbar, p.status, p.workspace, p.hover, p.selected] {
                 assert!(contrast(p.primary, bg) >= 4.5);
-                assert!(contrast(p.secondary, bg) >= 4.5);
+                assert!(contrast(p.secondary, bg) >= 4.5, "{mode:?} secondary on {bg:?}: {:.2}", contrast(p.secondary, bg));
             }
             assert!(contrast(p.selected_text, p.selected) >= 4.5);
             assert!(contrast(p.success, p.status) >= 4.5);
