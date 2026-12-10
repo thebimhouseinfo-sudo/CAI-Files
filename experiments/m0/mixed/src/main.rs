@@ -43,6 +43,7 @@ fn check(base: &Path) -> Fallible<()> {
 }
 
 struct Scene { context: td::Context, model: td::Model<td::ColorMaterial> }
+mod folder_tree;
 mod shell;
 mod theme;
 struct Probe {

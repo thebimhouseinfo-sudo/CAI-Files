@@ -1,5 +1,6 @@
 //! Reference-aligned M0 shell, not the production CAI framework.
-use super::{Probe, theme::Mode};
+use super::{Probe, folder_tree::{self, Entry, Kind}, theme::Mode};
+use std::collections::HashMap;
 use eframe::egui::{self, Color32, RichText};
 use std::path::{Path, PathBuf};
 
@@ -62,7 +63,7 @@ pub(super) struct Shell {
     pub(super) favorite_paths: Vec<PathBuf>,
     folder_text: String,
     folder: PathBuf,
-    folder_rows: Vec<PathBuf>,
+    folder_rows: HashMap<PathBuf, Result<Vec<Entry>, String>>,
     folder_error: Option<String>,
     view_ribbon: bool,
     ribbon: bool,
@@ -75,21 +76,60 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>) -> Self {
         let folder = base.join("fixtures");
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, pdf_zoom: 1.0, theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: Vec::new(), folder_error: None };
+        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, pdf_zoom: 1.0, theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None };
         out.browse(folder);
         out
     }
     fn browse(&mut self, folder: PathBuf) {
-        if !folder.is_absolute() { self.folder_error = Some("Enter an absolute folder path".into()); return; }
-        match std::fs::read_dir(&folder) {
+        match folder_tree::children(&folder) {
             Ok(entries) => {
-                self.folder_rows = entries.filter_map(Result::ok).filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
-                self.folder_rows.sort_by_key(|p| p.file_name().map(|v| v.to_string_lossy().to_lowercase()));
+                self.folder_rows.clear();
+                self.folder_rows.insert(folder.clone(), Ok(entries));
                 self.folder_error = None;
                 self.folder_text = folder.to_string_lossy().into_owned();
                 self.folder = folder;
             }
             Err(err) => self.folder_error = Some(format!("Cannot open folder: {err}")),
+        }
+    }
+    fn tree(&mut self, ui: &mut egui::Ui, folder: &Path, active: &mut usize, q: &str, depth: usize) {
+        if depth == 32 {
+            ui.weak("Enter this folder's path to browse deeper.");
+            return;
+        }
+        let rows = self.folder_rows.entry(folder.to_path_buf())
+            .or_insert_with(|| folder_tree::children(folder).map_err(|e| e.to_string())).clone();
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(err) => { ui.label(format!("Cannot list folder: {err}")); return; }
+        };
+        for entry in rows {
+            let path = entry.path;
+            if entry.kind == Kind::Folder {
+                // Keep folders visible: the filter does not scan unopened subtrees.
+                let header = egui::CollapsingHeader::new(entry.name)
+                    .id_salt(&path)
+                    .show(ui, |ui| self.tree(ui, &path, active, q, depth + 1));
+                header.header_response.on_hover_text(path.display().to_string()).context_menu(|ui| {
+                    if ui.button("Add to Favorites").clicked() { self.favorite(path.clone()); ui.close(); }
+                });
+                continue;
+            }
+            if !entry.name.to_lowercase().contains(q) { continue; }
+            let preview = (entry.kind == Kind::File).then(|| LABELS.iter().position(|name| path == self.base.join("fixtures").join(name))).flatten();
+            ui.push_id(&path, |ui| {
+                if let Some(i) = preview {
+                    let row = ui.selectable_label(!self.tabs.is_empty() && *active == i, entry.name);
+                    if row.clicked() && !ui.input(|x| x.modifiers.ctrl || x.modifiers.shift) {
+                        self.open(active, i, false);
+                    }
+                    row.context_menu(|ui| {
+                        if ui.button("View in New Tab").clicked() { self.open(active, i, true); ui.close(); }
+                    });
+                } else {
+                    ui.label(entry.name).on_hover_text("Listed only; this build previews bundled fixtures.");
+                }
+            });
         }
     }
     fn favorite(&mut self, folder: PathBuf) {
@@ -228,18 +268,15 @@ impl Probe {
                     for folder in self.shell.favorite_paths.clone() {
                         let label = folder.file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string());
                         let row = ui.push_id(&folder, |ui| ui.selectable_label(self.shell.folder == folder, label)).inner.on_hover_text(folder.display().to_string());
-                        if row.double_clicked() { self.shell.browse(folder.clone()); self.shell.favorites = false; }
+                        if row.clicked() { self.shell.browse(folder.clone()); self.shell.favorites = false; }
                         row.context_menu(|ui| {
-                            if ui.button("Open folder").clicked() { self.shell.browse(folder.clone()); self.shell.favorites = false; ui.close(); }
+                            if ui.button("Focus folder").clicked() { self.shell.browse(folder.clone()); self.shell.favorites = false; ui.close(); }
                             if ui.button("Remove from Favorites").clicked() { self.shell.favorite_paths.retain(|p| p != &folder); ui.close(); }
                         });
                     }
                     return;
                 }
                 ui.horizontal(|ui| {
-                    if ui.small_button("Up").clicked() {
-                        if let Some(parent) = self.shell.folder.parent().map(Path::to_path_buf) { self.shell.browse(parent); }
-                    }
                     let field = ui.add(egui::TextEdit::singleline(&mut self.shell.folder_text).hint_text("Folder path").desired_width((ui.available_width()-45.0).max(32.0)));
                     if (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.small_button("Go").clicked() {
                         let folder = PathBuf::from(self.shell.folder_text.trim());
@@ -255,32 +292,10 @@ impl Probe {
                 current_row.context_menu(|ui| {
                     if ui.button("Add to Favorites").clicked() { self.shell.favorite(current.clone()); ui.close(); }
                 });
-                let mut next_folder = None;
-                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                    for folder in self.shell.folder_rows.clone() {
-                        let name = folder.file_name().unwrap_or_default().to_string_lossy();
-                        if !name.to_lowercase().contains(&q) { continue; }
-                        let row = ui.push_id(&folder, |ui| ui.selectable_label(false, name.as_ref())).inner;
-                        if row.double_clicked() { next_folder = Some(folder.clone()); }
-                        row.context_menu(|ui| {
-                            if ui.button("Open folder").clicked() { next_folder = Some(folder.clone()); ui.close(); }
-                            if ui.button("Add to Favorites").clicked() { self.shell.favorite(folder.clone()); ui.close(); }
-                        });
-                    }
-                });
-                if let Some(folder) = next_folder { self.shell.browse(folder); }
-                ui.separator();
+                if ui.small_button("Refresh").clicked() { self.shell.browse(current.clone()); }
                 ui.weak("Preview: bundled fixtures only");
-                egui::CollapsingHeader::new("fixtures").default_open(true).show(ui, |ui| {
-                    for (i, name) in LABELS.iter().enumerate() {
-                        if !name.contains(&q) || !self.shell.base.join("fixtures").join(name).is_file() { continue; }
-                        let response = ui.selectable_label(!self.shell.tabs.is_empty() && self.active == i, format!("{}   {name}", ["PDF", "XLS", "GLB"][i]));
-                        let ctrl = ui.input(|x| x.modifiers.ctrl || x.modifiers.shift);
-                        if response.clicked() && !ctrl { self.shell.open(&mut self.active, i, false); }
-                        response.context_menu(|ui| {
-                            if ui.button("View in New Tab").clicked() { self.shell.open(&mut self.active, i, true); }
-                        });
-                    }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.shell.tree(ui, &current, &mut self.active, &q, 0);
                 });
             });
         }
