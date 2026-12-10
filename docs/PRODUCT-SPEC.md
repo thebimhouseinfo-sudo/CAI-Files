@@ -116,8 +116,7 @@ CAI is the common native Rust framework and final product. CAI-Files is phase on
 - Reference: [CAI Native Demo v0.10.2](reference/CAI_Native_Demo_v0.10.2.html), original final View Pad/camera and navigation gestures sections (approx. lines 1190–1488). [Reference index](reference/README.md) records provenance and precedence; the HTML prototype is interaction evidence only, not native renderer proof.
 ## Shared selection interaction contract (C13)
 - Applies to Explorer files/folders, IFC canvas and Object Tree, GLB selectable objects where available, and future CAD/BIM objects.
-  Use common semantic selection intents (e.g.
-  Replace, Add, Remove, Clear) with typed domain IDs; selection sets remain scoped to their own document/view/Explorer context rather than mixing filesystem and model IDs.
+  Use common semantic selection intents (e.g. Replace, Add, Remove, Clear) with typed domain IDs; selection sets remain scoped to their own document/view/Explorer context rather than mixing filesystem and model IDs.
 - On Windows, Ctrl+left click adds exactly one hit item; Ctrl+right click removes exactly one hit item.
   Proposed on macOS: Command+left/right maps to these same intents; native Control+click remains context menu (OD03).
   Add an already selected item or remove an unselected item = no-op; neither toggles.
@@ -160,8 +159,7 @@ CAI is the common native Rust framework and final product. CAI-Files is phase on
   File context-menu Properties targets the right-clicked file even if it is not the active document; it must not replace the active canvas.
   File metadata (path, type, size, dates and available model metadata) is distinct from read-only selected-object IFC properties.
   Properties activation is explicit.
-- Build the catalog from the actual IFC source entity classes/types (e.g.
-  IfcWall, IfcDuctSegment, IfcFlowTerminal), with individual object leaves keyed by stable model/document-scoped identity.
+- Build the catalog from the actual IFC source entity classes/types (e.g. IfcWall, IfcDuctSegment, IfcFlowTerminal), with individual object leaves keyed by stable model/document-scoped identity.
   Optional type or spatial hierarchy may be proposed later using IFC relations; do not infer categories from filenames or impose Revit categories.
   Handle unknown/unclassified entities and large trees. 
 - Each category and object has a visibility control; toggling a category affects its members in the active view, never source geometry or IFC bytes.
