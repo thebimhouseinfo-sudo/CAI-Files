@@ -18,6 +18,7 @@ Resolve blocking decisions before the affected work; record evidence and revisio
 | OD10 | Many-pane minimum size, equal sizing and splitter/overflow behavior. | Designer + Tester | Before layout implementation; PROPOSED |
 | OD11 | Cloud placeholder detection/hydration consent and offline fallback per OS. | Designer + Tester | M0 platform spike; PROPOSED |
 | OD12 | Exact reference fixture provenance, supported fonts, licensing notices and distributable packaging. | Technical Lead + Tester | M0/release gate; OPEN |
+| OD13 | Context-menu targeting in multi-select and modified selection in an inactive tiled model pane; preserve Explorer's active document for selection-only gestures. | Designer + Tester | Before interaction implementation; OPEN |
 
 ## OD01 — Use class and license
 
