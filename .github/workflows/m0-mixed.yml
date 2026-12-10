@@ -1,0 +1,103 @@
+name: M0 mixed portable viewer
+on:
+  pull_request:
+    paths:
+      - 'experiments/m0/mixed/**'
+      - 'experiments/m0/pdf-check/**'
+      - '.github/workflows/m0-mixed.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: m0-mixed-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Rust and disposable fixture dependencies (runner only)
+        shell: pwsh
+        run: |
+          rustup update stable
+          rustc +stable --version
+          python -m pip install numpy==2.3.5 trimesh==4.11.1 openpyxl==3.1.5 reportlab==4.4.9
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Generate fixtures before compile
+        shell: pwsh
+        run: |
+          python experiments/m0/mixed/generate_fixtures.py bundle/fixtures
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare pinned PDFium before compile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force bundle,pdfium-dist | Out-Null
+          Invoke-WebRequest 'https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8125/pdfium-win-x64.tgz' -OutFile pdfium.tgz
+          Get-FileHash pdfium.tgz -Algorithm SHA256 | Format-List | Out-File bundle/PDFIUM-ARCHIVE-SHA256.txt
+          tar -xzf pdfium.tgz -C pdfium-dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = Get-ChildItem pdfium-dist -Recurse -Filter pdfium.dll | Select-Object -First 1
+          if (-not $dll) { throw 'Missing pinned PDFium DLL' }
+          Copy-Item $dll.FullName bundle/
+          Get-ChildItem pdfium-dist -Recurse -File | Where-Object { $_.Name -match 'LICENSE|NOTICE|COPYING' } | ForEach-Object {
+            $relative=$_.FullName.Substring((Resolve-Path pdfium-dist).Path.Length).TrimStart('\','/')
+            $dest=Join-Path bundle/pdfium-notices $relative
+            New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+            Copy-Item $_.FullName $dest
+          }
+      - name: Native PDFium C API control (no Rust wrapper)
+        shell: pwsh
+        run: |
+          python -u experiments/m0/pdf-check/native_control.py bundle/pdfium.dll bundle/fixtures/sample.pdf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Isolated PDF worker gate (same source and DLL)
+        shell: pwsh
+        run: |
+          cargo +stable build --manifest-path experiments/m0/pdf-check/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item experiments/m0/pdf-check/target/debug/cai-m0-pdf-check.exe bundle/
+          $before=Get-FileHash bundle/fixtures/sample.pdf
+          $p=Start-Process -FilePath (Resolve-Path bundle/cai-m0-pdf-check.exe).Path -RedirectStandardOutput pdf-check.png -RedirectStandardError pdf-check.log -PassThru -Wait
+          Get-Content pdf-check.log
+          if ($p.ExitCode -ne 0) { throw "Isolated PDF worker exit $($p.ExitCode)" }
+          python -c "from pathlib import Path; p=Path('pdf-check.png').read_bytes(); assert p[:8] == bytes([137,80,78,71,13,10,26,10]) and len(p)>1000, 'Invalid PNG'"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash bundle/fixtures/sample.pdf).Hash -ne $before.Hash) { throw 'PDF fixture changed' }
+          Remove-Item bundle/cai-m0-pdf-check.exe
+      - name: Upload isolated PDF diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m0-pdf-check-diagnostics
+          path: pdf-check.log
+          if-no-files-found: ignore
+      - name: Build release spike
+        shell: pwsh
+        run: |
+          cargo +stable build --release --manifest-path experiments/m0/mixed/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Copy release executable and resolved lockfile
+        shell: pwsh
+        run: |
+          Copy-Item experiments/m0/mixed/target/release/cai-m0-mixed.exe bundle/
+          Copy-Item experiments/m0/mixed/Cargo.lock bundle/
+          Copy-Item experiments/m0/mixed/README.md bundle/
+      - name: Verify bundled engines and unchanged fixtures
+        shell: pwsh
+        run: |
+          $before=Get-ChildItem bundle/fixtures -File | Get-FileHash | Sort-Object Path
+          & .\bundle\cai-m0-mixed.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $after=Get-ChildItem bundle/fixtures -File | Get-FileHash | Sort-Object Path
+          if (Compare-Object $before $after -Property Path,Hash) { throw 'Fixture changed' }
+          Get-ChildItem bundle -File | Select-Object Name,Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cai-m0-mixed-windows-portable
+          path: bundle/
+          if-no-files-found: error

@@ -1,0 +1,65 @@
+name: M0 Windows feasibility
+
+on:
+  pull_request:
+    paths:
+      - 'experiments/m0/**'
+      - '.github/workflows/m0-spikes.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m0-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-build:
+    name: Build ${{ matrix.host }} (Windows, no interactive GUI claim)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [eframe, bevy]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup update stable
+          rustc +stable --version
+          cargo +stable --version
+      - name: Build isolated host spike
+        shell: pwsh
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          cargo +stable build --manifest-path "experiments/m0/${{ matrix.host }}/Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Get-Item "experiments/m0/${{ matrix.host }}/target/debug/cai-m0-${{ matrix.host }}.exe" | Select-Object Name,Length
+          Write-Output ("Build seconds: " + $sw.Elapsed.TotalSeconds)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cai-m0-${{ matrix.host }}-windows
+          path: |
+            experiments/m0/${{ matrix.host }}/target/debug/cai-m0-${{ matrix.host }}.exe
+            experiments/m0/${{ matrix.host }}/Cargo.lock
+          if-no-files-found: error
+  ifc-geometry:
+    name: IFC-Lite synthetic geometry test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup update stable
+          rustc +stable --version
+      - name: Actual geometry test
+        run: cargo +stable test --manifest-path experiments/m0/ifc/Cargo.toml -- --nocapture
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m0-ifc-lock
+          path: experiments/m0/ifc/Cargo.lock
+          if-no-files-found: error
