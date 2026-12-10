@@ -31,7 +31,8 @@ wb.save(out / "sample.xlsx")
 scene = trimesh.Scene()
 for name, dims, pos, rgba in [("AHU", [2, 1.2, 1.0], [-1.4, 0, 0], [70, 140, 210, 255]), ("FCU", [1.4, 0.7, 0.9], [1.4, 0, 0], [215, 150, 60, 255])]:
     mesh = trimesh.creation.box(extents=dims)
-    mesh.visual.face_colors = rgba
+    # Uniform vertex colors avoid trimesh's SciPy-backed face-to-vertex conversion.
+    mesh.visual.vertex_colors = np.tile(np.asarray(rgba, dtype=np.uint8), (len(mesh.vertices), 1))
     transform = np.eye(4)
     transform[:3, 3] = pos
     scene.add_geometry(mesh, node_name=name, geom_name=name, transform=transform)
