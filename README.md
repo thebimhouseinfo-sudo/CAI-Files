@@ -6,7 +6,10 @@ CAI is a native Rust engineering framework. CAI-Files is the first usable packag
 
 | Document | Purpose |
 |---|---|
-| [Criteria](docs/CRITERIA.md) | Product goals and acceptance C01–C14 |
+| [Criteria](docs/CRITERIA.md) | Short goal and outcome criteria K01–K06 |
+| [Minimum Requirements](docs/MINIMUM-REQUIREMENTS.md) | Functional/nonfunctional acceptance floor C01–C14 |
+| [Plan](docs/PLAN.md) | Outcome-driven implementation workstreams, dependencies and gap discovery |
+| [Milestones](docs/MILESTONES.md) | Usable increments M0–M6 and exit gates |
 | [Product Spec](docs/PRODUCT-SPEC.md) | Detailed interaction and UX contracts |
 | [Technical Proposal](docs/TECHNICAL-PROPOSAL.md) | Reuse-first library/engine candidates and M0 feasibility gates |
 | [Rust Skills](docs/RUST-SKILLS.md) | Domain guidance for implementation, testing and review |
@@ -18,7 +21,7 @@ CAI is a native Rust engineering framework. CAI-Files is the first usable packag
 
 ## Status
 
-Documentation bootstrap only. Product use class and distribution license remain open; no license grant is implied. The Criteria and Technical Proposal are drafts; no implementation plan, production dependency lock, native build or test PASS is claimed. Windows-first is proposed, not an approved cross-platform commitment. Start with M0 feasibility after scope/plan authorization.
+Documentation bootstrap only. Product use class and distribution license remain open; no license grant is implied. The Criteria and Technical Proposal are drafts; Plan and Milestones are drafts; no production dependency lock, native build or test PASS is claimed. Windows-first is proposed, not an approved cross-platform commitment. Start with M0 feasibility after scope/plan authorization.
 
 ## Development principles
 
