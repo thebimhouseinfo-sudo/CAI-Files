@@ -1,0 +1,10 @@
+# M0 mixed native viewer — candidate, not product
+
+Windows CI builds a portable private research bundle using eframe/Glow and three-d (both use glow 0.17), three-d-asset, Calamine and PDFium.
+The bundle contains the executable, PDFium DLL, its archive notices, synthetic PDF/XLSX/GLB fixtures, and the resolved lockfile.
+No Rust, Python, LibreOffice or crate installation on the user's Windows PC. Extract the bundle together. Do not redistribute pending OD01/OD12.
+
+The PDF worker is the same executable in a separate process, limited to the bundled fixture; this is not a production IPC/security/timeout implementation. The GUI uses actual PDF pixels, workbook cells and GPU meshes. Single/vertical/horizontal layouts, active pane, zoom/orbit and visibility controls are experimental.
+No arbitrary file import, advanced picking, correct CAD selection semantics, live IFC rendering, production fault containment or native interactive pass is claimed.
+CI --self-test checks the file-engine path, not an actual GPU window. Windows desktop interaction and rendering must be observed separately.
+The OpenGL route is a new candidate, not directly comparable to the earlier eframe wgpu placeholder benchmark.
