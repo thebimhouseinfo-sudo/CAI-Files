@@ -46,6 +46,7 @@ struct Scene { context: td::Context, model: td::Model<td::ColorMaterial> }
 mod folder_tree;
 mod shell;
 mod theme;
+mod text_preview;
 struct Probe {
     shell: shell::Shell,
     mode: usize,
@@ -74,14 +75,14 @@ impl Probe {
         Ok(Self { shell: shell::Shell::new(base, theme, favorites), mode: 0, active: 0, rows, pdf, scene: Arc::new(egui::mutex::Mutex::new(Scene { context, model })), yaw: 0.6, pitch: 0.45, distance: 8.0, visible: [true; 2], target: [0.0; 3] })
     }
     fn pane(&mut self, ui: &mut egui::Ui, index: usize, size: egui::Vec2) {
-        let title = ["PDF | sample.pdf", "Excel | sample.xlsx", "3D | sample.glb"][index];
+        let title = self.shell.title(index);
         ui.push_id(index, |ui| {
             let area = egui::Rect::from_min_size(ui.next_widget_position(), size);
             ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(area));
                 ui.set_min_size(size);
                 if self.mode != 0 {
-                    if ui.selectable_label(self.active == index, title).clicked() { self.active = index; }
+                    if ui.selectable_label(self.active == index, title.as_str()).clicked() { self.active = index; }
                     ui.separator();
                 }
                 match index {
@@ -103,8 +104,8 @@ impl Probe {
                             });
                         });
                     }
-                    _ => {
-                         let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::click_and_drag());
+                    2 => {
+                        let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::click_and_drag());
                         if response.clicked() || response.dragged() { self.active = index; }
                         if response.dragged_by(egui::PointerButton::Secondary) {
                             let d = response.drag_motion();
@@ -145,6 +146,13 @@ impl Probe {
                                 target.render_partially(scissor, &camera, objects, &[]);
                             })),
                         });
+                    }
+                    _ => {
+                        if let Some(body) = self.shell.text(index) {
+                            egui::ScrollArea::both().show(ui, |ui| {
+                                ui.add(egui::Label::new(egui::RichText::new(body).monospace()).selectable(true));
+                            });
+                        }
                     }
                 }
             });

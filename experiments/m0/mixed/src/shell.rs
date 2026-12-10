@@ -56,6 +56,9 @@ fn icon_button(ui: &mut egui::Ui, glyph: Glyph, label: &str, on: bool, size: egu
 pub(super) struct Shell {
     base: PathBuf,
     tabs: Vec<usize>,
+    text_documents: HashMap<usize, TextDocument>,
+    next_document: usize,
+    preview_error: Option<String>,
     search: String,
     nav: bool,
     inspector: bool,
@@ -72,11 +75,13 @@ pub(super) struct Shell {
     pdf_zoom: f32,
     pub(super) theme: Mode,
 }
+struct TextDocument { path: PathBuf, body: String }
+
 impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>) -> Self {
         let folder = base.join("fixtures");
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, pdf_zoom: 1.0, theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None };
+        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], text_documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, pdf_zoom: 1.0, theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None };
         out.browse(folder);
         out
     }
@@ -126,11 +131,47 @@ impl Shell {
                     row.context_menu(|ui| {
                         if ui.button("View in New Tab").clicked() { self.open(active, i, true); ui.close(); }
                     });
+                } else if entry.kind == Kind::File && super::text_preview::accepts(&path) {
+                    let selected = self.text_documents.get(active).is_some_and(|d| d.path == path);
+                    let row = ui.selectable_label(selected, entry.name).on_hover_text(path.display().to_string());
+                    if row.clicked() && !ui.input(|x| x.modifiers.ctrl || x.modifiers.shift) {
+                        self.open_text(active, &path, false);
+                    }
+                    row.context_menu(|ui| {
+                        if ui.button("View in New Tab").clicked() { self.open_text(active, &path, true); ui.close(); }
+                    });
                 } else {
-                    ui.label(entry.name).on_hover_text("Listed only; this build previews bundled fixtures.");
+                    ui.label(entry.name).on_hover_text("Listed only; preview is unavailable for this format.");
                 }
             });
         }
+    }
+    fn open_text(&mut self, active: &mut usize, path: &Path, new_tab: bool) {
+        self.preview_error = None;
+        if let Some(id) = self.text_documents.iter().find_map(|(id, d)| (d.path.as_path() == path).then_some(*id)) {
+            self.open(active, id, new_tab);
+            return;
+        }
+        let body = match super::text_preview::read(path) {
+            Ok(body) => body,
+            Err(err) => { self.preview_error = Some(format!("Cannot preview {}: {err}", path.display())); return; }
+        };
+        let id = self.next_document;
+        self.next_document += 1;
+        self.text_documents.insert(id, TextDocument { path: path.to_owned(), body });
+        self.open(active, id, new_tab);
+    }
+    pub(super) fn title(&self, index: usize) -> String {
+        if let Some(label) = LABELS.get(index) { return (*label).to_owned(); }
+        self.text_documents.get(&index)
+            .and_then(|d| d.path.file_name()).map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Document".to_owned())
+    }
+    pub(super) fn text(&self, index: usize) -> Option<&str> {
+        self.text_documents.get(&index).map(|d| d.body.as_str())
+    }
+    fn kind(&self, index: usize) -> &'static str {
+        TYPES.get(index).copied().unwrap_or("Text")
     }
     fn favorite(&mut self, folder: PathBuf) {
         if !self.favorite_paths.contains(&folder) { self.favorite_paths.push(folder); }
@@ -142,6 +183,7 @@ impl Shell {
                 self.tabs.push(index);
             } else if let Some(pos) = self.tabs.iter().position(|x| *x == *active) {
                 self.tabs[pos] = index;
+                self.text_documents.remove(active);
             }
         }
         *active = index;
@@ -150,6 +192,7 @@ impl Shell {
     fn close(&mut self, active: &mut usize, index: usize) {
         if let Some(pos) = self.tabs.iter().position(|x| *x == index) {
             self.tabs.remove(pos);
+            self.text_documents.remove(&index);
             if *active == index {
                 *active = self.tabs.get(pos.saturating_sub(1)).copied().unwrap_or(0);
             }
@@ -205,7 +248,7 @@ impl Probe {
         if self.shell.ribbon {
             egui::Panel::top("ribbon").resizable(false).frame(frame(p.header)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let label = if self.shell.tabs.is_empty() { "Document" } else { TYPES[self.active] };
+                    let label = if self.shell.tabs.is_empty() { "Document" } else { self.shell.kind(self.active) };
                     if ui.selectable_label(!self.shell.view_ribbon, label).clicked() { self.shell.view_ribbon = false; }
                     if ui.selectable_label(self.shell.view_ribbon, "View").clicked() { self.shell.view_ribbon = true; }
                 });
@@ -230,11 +273,12 @@ impl Probe {
                                 ui.label("Page 1 / 1");
                             }
                             1 => { ui.label("Equipment sheet • Read only"); }
-                            _ => {
+                            2 => {
                                 if ui.button("Fit").clicked() { self.distance = 8.0; self.yaw = 0.6; self.pitch = 0.45; self.target = [0.0; 3]; }
                                 if ui.button("Show All").clicked() { self.visible = [true; 2]; }
                                 ui.weak("Shift+left: orbit   |   Right drag: pan   |   Wheel: zoom");
                             }
+                            _ => { ui.label("UTF-8 text • Read only"); }
                         }
                     }
                 });
@@ -284,6 +328,7 @@ impl Probe {
                     }
                 });
                 if let Some(err) = &self.shell.folder_error { ui.label(err); }
+                if let Some(err) = &self.shell.preview_error { ui.label(err); }
                 ui.add(egui::TextEdit::singleline(&mut self.shell.search).hint_text("Filter..."));
                 let q = self.shell.search.to_lowercase();
                 let current = self.shell.folder.clone();
@@ -293,7 +338,7 @@ impl Probe {
                     if ui.button("Add to Favorites").clicked() { self.shell.favorite(current.clone()); ui.close(); }
                 });
                 if ui.small_button("Refresh").clicked() { self.shell.browse(current.clone()); }
-                ui.weak("Preview: bundled fixtures only");
+                ui.weak("Preview: TXT/MD and bundled fixtures");
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     self.shell.tree(ui, &current, &mut self.active, &q, 0);
                 });
@@ -320,13 +365,18 @@ impl Probe {
                         for (i, name) in ["AHU", "FCU"].iter().enumerate() { ui.checkbox(&mut self.visible[i], *name); }
                     });
                 } else {
-                    ui.label(RichText::new(LABELS[self.active]).strong());
+                    ui.label(RichText::new(self.shell.title(self.active)).strong());
                     ui.weak("FILE INFORMATION");
                     ui.separator();
-                    ui.label(format!("Type   {}", TYPES[self.active]));
-                    if let Ok(m) = std::fs::metadata(self.shell.base.join("fixtures").join(LABELS[self.active])) { ui.label(format!("Size   {} bytes", m.len())); }
+                    ui.label(format!("Type   {}", self.shell.kind(self.active)));
+                    if let Some(doc) = self.shell.text_documents.get(&self.active) {
+                        ui.label(doc.path.display().to_string());
+                        ui.label(format!("Preview   {} bytes", doc.body.len()));
+                    } else if let Some(label) = LABELS.get(self.active) {
+                        if let Ok(m) = std::fs::metadata(self.shell.base.join("fixtures").join(label)) { ui.label(format!("Size   {} bytes", m.len())); }
+                        ui.label("Source   Bundled fixture");
+                    }
                     ui.label("Access   Read only");
-                    ui.label("Source   Bundled fixture");
                 }
             });
         }
@@ -342,12 +392,13 @@ impl Probe {
                         let tabs = self.shell.tabs.clone();
                         for id in tabs {
                             let active = id == self.active;
+                            let title = self.shell.title(id);
                             let tile = egui::Frame::new().fill(if active { p.workspace } else { p.docbar })
                                 .stroke(egui::Stroke::new(1.0, p.border)).inner_margin(egui::Margin::symmetric(4, 2))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        if ui.selectable_label(active, LABELS[id]).clicked() { self.active = id; self.shell.properties = false; }
-                                        if icon_button(ui, Glyph::Close, &format!("Close {}", LABELS[id]), false, egui::vec2(17.0, 19.0), p.selected, p.tab_indicator).clicked() { self.shell.close(&mut self.active, id); }
+                                        if ui.selectable_label(active, title.as_str()).clicked() { self.active = id; self.shell.properties = false; }
+                                        if icon_button(ui, Glyph::Close, &format!("Close {title}"), false, egui::vec2(17.0, 19.0), p.selected, p.tab_indicator).clicked() { self.shell.close(&mut self.active, id); }
                                     });
                                 });
                             if active {
@@ -375,5 +426,42 @@ impl Probe {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_text_open_preserves_active_document_and_valid_opens_follow_tab_intent() {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("cai-tabs-{}-{t}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(root.clone());
+        let mut shell = Shell::new(&root, Mode::Dark, None);
+        let mut active = 0;
+        let a = root.join("a.txt");
+        let b = root.join("b.md");
+        std::fs::write(&a, "selected A").unwrap();
+        std::fs::write(&b, "selected B").unwrap();
+        shell.open_text(&mut active, &a, false);
+        let a_id = active;
+        assert_eq!(shell.tabs, vec![a_id]);
+        assert_eq!(shell.text(a_id), Some("selected A"));
+        shell.open_text(&mut active, &root.join("missing.txt"), false);
+        assert_eq!(active, a_id);
+        assert!(shell.preview_error.is_some());
+        shell.open_text(&mut active, &b, true);
+        let b_id = active;
+        assert_eq!(shell.tabs, vec![a_id, b_id]);
+        assert_eq!(shell.text(b_id), Some("selected B"));
+        shell.open_text(&mut active, &a, false);
+        assert_eq!(active, a_id);
+        assert_eq!(shell.tabs, vec![a_id, b_id]);
+        shell.close(&mut active, a_id);
+        assert_eq!(active, b_id);
+        assert_eq!(shell.text(a_id), None);
     }
 }
