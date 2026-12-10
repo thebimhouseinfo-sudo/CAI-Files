@@ -1,6 +1,6 @@
 # CAI — Phase 1 Milestones
 
-Status: DRAFT; no milestone is started or passed by this document.
+Status: DRAFT gate definitions; M0 research is authorized and in progress, not passed.
 See [Criteria](CRITERIA.md), [Minimum Requirements](MINIMUM-REQUIREMENTS.md), [Plan](PLAN.md), [Technical Proposal](TECHNICAL-PROPOSAL.md) and [Open Decisions](OPEN-DECISIONS.md).
 
 Milestones are checkpoints with independently reviewable deliverables, not fixed calendar dates.
@@ -28,6 +28,6 @@ For each milestone record:
 
 ## Current status
 
-All M0–M6 are PLANNED / NOT STARTED.
+M0 is IN PROGRESS — see [kickoff evidence](m0/REPORT.md). M1–M6 remain PLANNED / NOT STARTED.
 The existing repository contains documentation and HTML interaction references, not production Rust.
 No dates, technical acceptance, license clearance or native PASS are asserted.
