@@ -7,7 +7,7 @@ Deliver practical CAI-Files Phase 1 promptly while retaining the common CAI nati
 ## Selection matrix
 | Area | First candidate / reuse | fallback / caveat |
 |---|---|---|
-| Native shell | egui UI; eframe/egui-wgpu host or Bevy/bevy_egui host (ADR-001), not both | egui is verified to expose custom GPU callback, not yet verified in CAI; test docking and native DPI. Other hosts only if both baseline routes fail measurable gates. |
+| Native shell | egui UI; eframe/egui-wgpu host or Bevy/bevy_egui host (ADR-001), not both | egui is verified to expose custom GPU callback, not yet verified in CAI; test fixed shell panels, tile layouts and native DPI. Other hosts only if both baseline routes fail measurable gates. |
 | Layout | egui_tiles (https://github.com/rerun-io/egui_tiles), egui native panels | restrict modes to C14; do not ship unrestricted docking/grid editor. |
 | Explorer | Keel (https://github.com/Runitupshawty/keel), reuse eligible filesystem/ops/clipboard/search/preview modules | MIT/Apache-2.0 upstream per README; inspect actual crate dependency tree, third-party notices and platform implementation before borrowing; repo has not been audited/built. Prefer thin windows-rs shell API adapters over a new file operation engine if module extraction fails. |
 | OS | windows-rs, std::fs, notify, trash where suitable; OS clipboard/drag-drop, IFileOperation, ShellNew | verify actual Windows operations and real clipboard; do not substitute private clipboard or permanent delete. |
