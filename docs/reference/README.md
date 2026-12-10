@@ -9,5 +9,5 @@ These are original HTML interaction prototypes, not production Rust code, curren
 
 Both files are byte-identical to the original fixtures (Git blob SHA checked).
 Open locally for interaction study. The demos are historical: do not infer current product scope, native engine capabilities or data access from their mock behavior.
-The latest [Product Spec](../PRODUCT-SPEC.md) and [Criteria](../CRITERIA.md) override earlier gestures and UI in these fixtures, including Ctrl add/remove selection, Object Tree and View ribbon tiling.
+The latest [Product Spec](../PRODUCT-SPEC.md) and [Minimum Requirements](../MINIMUM-REQUIREMENTS.md) override earlier gestures and UI in these fixtures, including Ctrl add/remove selection, Object Tree and View ribbon tiling.
 Review fixture provenance and any embedded third-party material before external redistribution (OD12).
