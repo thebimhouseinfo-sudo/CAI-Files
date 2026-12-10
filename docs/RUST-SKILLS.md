@@ -1,6 +1,6 @@
 # CAI-Files — Rust domain knowledge / candidate role skills
 Status: DRAFT portable domain guidance; not verified capabilities or active GSA add-ins.
-Load only the task-relevant section. [Criteria](CRITERIA.md) defines acceptance and [Product Spec](PRODUCT-SPEC.md) is the canonical behavior contract; this file describes implementation and test techniques, not a second specification.
+Load only the task-relevant section. [Criteria](CRITERIA.md) defines outcome gates K01–K06, [Minimum Requirements](MINIMUM-REQUIREMENTS.md) defines C01–C14 acceptance floor, and [Product Spec](PRODUCT-SPEC.md) is the canonical behavior contract; this file describes implementation and test techniques, not a second specification.
 Resolve [Open Decisions](OPEN-DECISIONS.md) and [ADR-001](adr/0001-native-host.md) before adopting dependencies.
 ## Coder skill candidates
 ### rust-native-shell
@@ -107,7 +107,7 @@ Test worker termination, recovery and bounded IPC; test large models, unsupporte
 Record exact native build and hardware; mock mesh or parser-only success never counts as native IFC render PASS.
 Test independent module registration and dependency direction; no cai-files naming leaks in shared API.
 ## Other positions
-Planner: generic job-planning + critical-challenge; derive measurable Criteria-linked gates and ADRs.
+Planner: generic job-planning + critical-challenge; derive measurable Criteria-linked gates and ADRs, research missing necessary requirements, and maintain Plan/Milestones coverage.
 Designer: [HTML references](reference/README.md), define real keyboard/selection/layout states and screen oracle.
 Reviewer/CR: generic planning-review/review-evidence/critic-review, inspect exact scope/revision, especially file-destructive operations, native claims, license and source immutability.
 Orchestrator: generic delegation and evidence boundaries, no source edits.
