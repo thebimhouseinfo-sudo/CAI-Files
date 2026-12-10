@@ -1,6 +1,8 @@
 # CAI — Technical Proposal: reuse-first native framework
 Status: DRAFT / research-based selection for M0; no dependency lock, build, independent review or Human approval claimed.
-Criteria observed: 102ac2423973306e1ef8e03d68b911239b40bf1c (DRAFT, C01–C14).
+Criteria observed: a0fb656448cc9c1e28b987855e7a78c1363b55ff (DRAFT, K01–K06).
+Minimum requirements observed: 303b58f6ba030c2ee17a70fbb7a12f7f7d9040ad (DRAFT, C01–C14).
+Delivery: [Plan](PLAN.md) and [Milestones](MILESTONES.md).
 Open decisions: [register](OPEN-DECISIONS.md); first architecture decision: [ADR-001](adr/0001-native-host.md).
 ## GOAL
 Deliver practical CAI-Files Phase 1 promptly while retaining the common CAI native framework for later DWG creation and BIM. Reuse mature libraries/engines and suitable existing source modules rather than implement general-purpose filesystem, PDF, Office, geometry or GPU engines. CAI owns the user interaction, document/view contracts and integration. Rust application; native C/C++ components permitted behind adapters.
@@ -23,8 +25,8 @@ Deliver practical CAI-Files Phase 1 promptly while retaining the common CAI nati
 ## Architecture / reuse contract
 App composition root registers CAI feature packages. Shared CAI shell, document manager, view manager, layout, selection intents, inspector, command dispatch and scene contracts do not depend on cai-files. Data identity (document/source), view identity (camera/selection/visibility), pane identity (presentation) are distinct. One view per open document is sufficient in phase 1; multiple views of one model are allowed by interface design for BIM later. Shared IFC adapter and 3D viewport reused for Quick View and future BIM authoring. No speculative full plugin ABI or authoring engine.
 CAI writes its unique UI, tree Pin/Favorites, Ctrl add/remove selection semantics, shared scene object identity and visibility, flat View Pad, gesture/pivot behavior, review overlays, cross-format tabs/tiling, adapter orchestration and integration tests. Library internals remain upstream unless an isolated reusable patch is necessary. Prefer crate dependency, then extraction of licensed bounded module, then thin adapter, then new implementation only when justified by a documented gap.
-## M0 feasibility gates (proposed, not formal Plan)
-Resolve OD01/OD02 before adoption decisions. ADR-001 is the first architecture selection; library research can proceed in parallel.
+## M0 feasibility gates (aligned with draft Plan)
+Resolve OD01/OD02 before adoption decisions. Research actual daily workflows and identify any missing requirements needed to satisfy K01–K06; document evidence and propose necessary changes to the minimum baseline. ADR-001 is the first architecture selection; library research can proceed in parallel.
 1. Inspect Keel Cargo workspace and exact source modules, licensing, portability, real OS operations; record upstream revision and extraction map. Compare reuse cost vs native shell calls, not GUI redesign.
 2. Compare egui/eframe+GPU and Bevy/bevy_egui integration routes. One event loop; render three panes with mixed PDF texture, Excel grid and actual 3D, active commands, right inspector and resize. Validate 100/150% DPI, keyboard focus, pointer picking, startup and idle memory. Select one production host.
 3. IFC-Lite native geometry: parse and render real IFC2X3/IFC4 MEP (test IFC4X3 where feasible); preserve actual object identity, nested placement, units, mapped representations, hide/show, warnings. Compare against trusted IfcOpenShell/reference geometry; time/RAM/VRAM and fidelity. Fallback to IfcOpenShell only when justified. Validate GLB loading. No claims based on parser-only or mock mesh.
