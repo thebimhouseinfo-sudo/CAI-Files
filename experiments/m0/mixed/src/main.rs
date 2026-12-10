@@ -42,6 +42,7 @@ mod folder_tree;
 mod shell;
 mod theme;
 mod text_preview;
+mod image_preview;
 struct Probe {
     shell: shell::Shell,
     mode: usize,
@@ -143,12 +144,12 @@ impl Probe {
                         });
                     }
                     _ => {
-                        if let Some(pdf) = self.shell.pdf(index) {
-                            let native = pdf.resolution_vec2();
+                        if let Some(texture) = self.shell.raster(index) {
+                            let native = texture.resolution_vec2();
                             let available = ui.available_size().max(egui::vec2(1.0, 1.0));
                             let scale = (available.x / native.x).min(available.y / native.y).min(1.0);
                             let size = native * scale;
-                            if ui.add(egui::Image::new((pdf.id(), size)).sense(egui::Sense::click())).clicked() {
+                            if ui.add(egui::Image::new((texture.id(), size)).sense(egui::Sense::click())).clicked() {
                                 self.shell.activate(&mut self.active, index);
                             }
                         } else if let Some(body) = self.shell.text(index) {

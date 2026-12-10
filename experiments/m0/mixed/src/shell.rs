@@ -59,7 +59,7 @@ pub(super) struct Shell {
     documents: HashMap<usize, Document>,
     next_document: usize,
     preview_error: Option<String>,
-    pending_pdf: Option<PendingPdf>,
+    pending_raster: Option<PendingRaster>,
     search: String,
     nav: bool,
     inspector: bool,
@@ -76,10 +76,26 @@ pub(super) struct Shell {
     pdf_zoom: f32,
     pub(super) theme: Mode,
 }
-enum DocumentBody { Text(String), Pdf(egui::TextureHandle) }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RasterKind { Pdf, Png }
+impl RasterKind {
+    fn select(path: &Path) -> Option<Self> {
+        if super::pdf_worker::accepts(path) { Some(Self::Pdf) }
+        else if super::image_preview::accepts(path) { Some(Self::Png) } else { None }
+    }
+    fn render(self, path: &Path) -> Result<image::RgbaImage, String> {
+        match self {
+            Self::Pdf => super::pdf_preview::raster(path, 0),
+            Self::Png => super::image_preview::raster(path),
+        }
+    }
+    fn label(self) -> &'static str { match self { Self::Pdf => "PDF", Self::Png => "PNG" } }
+}
+enum DocumentBody { Text(String), Raster(RasterKind, egui::TextureHandle) }
 struct Document { path: PathBuf, body: DocumentBody }
-struct PendingPdf {
+struct PendingRaster {
     path: PathBuf,
+    kind: RasterKind,
     new_tab: bool,
     discarded: bool,
     result: mpsc::Receiver<Result<image::RgbaImage, String>>,
@@ -89,7 +105,7 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>) -> Self {
         let folder = base.join("fixtures");
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_pdf: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, pdf_zoom: 1.0, theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None };
+        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, pdf_zoom: 1.0, theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None };
         out.browse(folder);
         out
     }
@@ -148,14 +164,14 @@ impl Shell {
                     row.context_menu(|ui| {
                         if ui.button("View in New Tab").clicked() { self.open_text(active, &path, true); ui.close(); }
                     });
-                } else if entry.kind == Kind::File && super::pdf_worker::accepts(&path) {
+                } else if let Some(kind) = (entry.kind == Kind::File).then(|| RasterKind::select(&path)).flatten() {
                     let selected = self.documents.get(active).is_some_and(|d| d.path == path);
                     let row = ui.selectable_label(selected, entry.name).on_hover_text(path.display().to_string());
                     if row.clicked() && !ui.input(|x| x.modifiers.ctrl || x.modifiers.shift) {
-                        self.open_pdf(ui.ctx(), active, &path, false);
+                        self.open_raster(ui.ctx(), active, &path, kind, false);
                     }
                     row.context_menu(|ui| {
-                        if ui.button("View in New Tab").clicked() { self.open_pdf(ui.ctx(), active, &path, true); ui.close(); }
+                        if ui.button("View in New Tab").clicked() { self.open_raster(ui.ctx(), active, &path, kind, true); ui.close(); }
                     });
                 } else {
                     ui.label(entry.name).on_hover_text("Listed only; preview is unavailable for this format.");
@@ -164,7 +180,7 @@ impl Shell {
         }
     }
     fn open_text(&mut self, active: &mut usize, path: &Path, new_tab: bool) {
-        self.discard_pdf();
+        self.discard_raster();
         self.preview_error = None;
         if let Some(id) = self.documents.iter().find_map(|(id, d)| (d.path.as_path() == path).then_some(*id)) {
             self.open(active, id, new_tab);
@@ -188,52 +204,56 @@ impl Shell {
     pub(super) fn text(&self, index: usize) -> Option<&str> {
         match &self.documents.get(&index)?.body { DocumentBody::Text(body) => Some(body), _ => None }
     }
-    pub(super) fn pdf(&self, index: usize) -> Option<&egui::TextureHandle> {
-        match &self.documents.get(&index)?.body { DocumentBody::Pdf(texture) => Some(texture), _ => None }
+    pub(super) fn raster(&self, index: usize) -> Option<&egui::TextureHandle> {
+        match &self.documents.get(&index)?.body { DocumentBody::Raster(_, texture) => Some(texture), _ => None }
     }
     fn kind(&self, index: usize) -> &'static str {
-        if self.pdf(index).is_some() { "PDF" } else { TYPES.get(index).copied().unwrap_or("Text") }
+        match self.documents.get(&index).map(|doc| &doc.body) {
+            Some(DocumentBody::Raster(kind, _)) => kind.label(),
+            Some(DocumentBody::Text(_)) => "Text",
+            None => TYPES.get(index).copied().unwrap_or("Document"),
+        }
     }
-    fn discard_pdf(&mut self) {
-        if let Some(job) = &mut self.pending_pdf { job.discarded = true; }
+    fn discard_raster(&mut self) {
+        if let Some(job) = &mut self.pending_raster { job.discarded = true; }
     }
     pub(super) fn activate(&mut self, active: &mut usize, index: usize) {
-        if *active != index { self.discard_pdf(); }
+        if *active != index { self.discard_raster(); }
         *active = index;
     }
-    fn open_pdf(&mut self, ctx: &egui::Context, active: &mut usize, path: &Path, new_tab: bool) {
+    fn open_raster(&mut self, ctx: &egui::Context, active: &mut usize, path: &Path, kind: RasterKind, new_tab: bool) {
         self.preview_error = None;
         if let Some(id) = self.documents.iter().find_map(|(id, d)| (d.path.as_path() == path).then_some(*id)) {
             self.open(active, id, new_tab);
             return;
         }
         // One request at a time: discarding its result does not free the process slot until it exits.
-        if self.pending_pdf.is_some() {
-            self.preview_error = Some("One PDF preview is still loading; retry after it finishes.".to_owned());
+        if self.pending_raster.is_some() {
+            self.preview_error = Some("One preview is still loading; retry after it finishes.".to_owned());
             return;
         }
         let (tx, result) = mpsc::channel();
         let selected = path.to_owned();
         let repaint = ctx.clone();
-        match std::thread::Builder::new().name("cai-pdf-preview".into()).spawn(move || {
-            let _ = tx.send(super::pdf_preview::raster(&selected, 0));
+        match std::thread::Builder::new().name("cai-raster-preview".into()).spawn(move || {
+            let _ = tx.send(kind.render(&selected));
             repaint.request_repaint();
         }) {
-            Ok(_) => self.pending_pdf = Some(PendingPdf { path: path.to_owned(), new_tab, discarded: false, result }),
-            Err(err) => self.preview_error = Some(format!("Cannot start PDF preview: {err}")),
+            Ok(_) => self.pending_raster = Some(PendingRaster { path: path.to_owned(), kind, new_tab, discarded: false, result }),
+            Err(err) => self.preview_error = Some(format!("Cannot start preview: {err}")),
         }
     }
-    fn poll_pdf(&mut self, ctx: &egui::Context, active: &mut usize) {
-        let Some(job) = self.pending_pdf.as_ref() else { return; };
+    fn poll_raster(&mut self, ctx: &egui::Context, active: &mut usize) {
+        let Some(job) = self.pending_raster.as_ref() else { return; };
         let result = match job.result.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
                 return;
             }
-            Err(mpsc::TryRecvError::Disconnected) => Err("PDF preview worker disconnected".to_owned()),
+            Err(mpsc::TryRecvError::Disconnected) => Err("Preview worker disconnected".to_owned()),
         };
-        let job = self.pending_pdf.take().expect("polled existing PDF job");
+        let job = self.pending_raster.take().expect("polled existing raster job");
         if job.discarded { return; }
         self.preview_error = None;
         let image = match result {
@@ -243,9 +263,9 @@ impl Shell {
         let id = self.next_document;
         self.next_document += 1;
         let size = [image.width() as usize, image.height() as usize];
-        let texture = ctx.load_texture(format!("pdf-preview-{id}"),
+        let texture = ctx.load_texture(format!("raster-preview-{id}"),
             egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR);
-        self.documents.insert(id, Document { path: job.path, body: DocumentBody::Pdf(texture) });
+        self.documents.insert(id, Document { path: job.path, body: DocumentBody::Raster(job.kind, texture) });
         self.open(active, id, job.new_tab);
     }
     fn favorite(&mut self, folder: PathBuf) {
@@ -253,7 +273,7 @@ impl Shell {
     }
     pub(super) fn pdf_zoom(&self) -> f32 { self.pdf_zoom }
     fn open(&mut self, active: &mut usize, index: usize, new_tab: bool) {
-        self.discard_pdf();
+        self.discard_raster();
         if !self.tabs.contains(&index) {
             if new_tab || self.tabs.is_empty() {
                 self.tabs.push(index);
@@ -266,7 +286,7 @@ impl Shell {
         self.properties = false;
     }
     fn close(&mut self, active: &mut usize, index: usize) {
-        self.discard_pdf();
+        self.discard_raster();
         if let Some(pos) = self.tabs.iter().position(|x| *x == index) {
             self.tabs.remove(pos);
             self.documents.remove(&index);
@@ -278,7 +298,7 @@ impl Shell {
 }
 impl Probe {
     pub(super) fn shell_frame(&mut self, ui: &mut egui::Ui) {
-        self.shell.poll_pdf(ui.ctx(), &mut self.active);
+        self.shell.poll_raster(ui.ctx(), &mut self.active);
         let p = self.shell.theme.palette();
         if ui.input(|i| i.key_pressed(egui::Key::F11)) { self.shell.full = !self.shell.full; }
         if self.shell.full {
@@ -356,7 +376,7 @@ impl Probe {
                                 if ui.button("Show All").clicked() { self.visible = [true; 2]; }
                                 ui.weak("Shift+left: orbit   |   Right drag: pan   |   Wheel: zoom");
                             }
-                            _ if self.shell.pdf(self.active).is_some() => { ui.label("First page preview • Read only"); }
+                            _ if self.shell.raster(self.active).is_some() => { ui.label(if self.shell.kind(self.active) == "PDF" {"First page preview • Read only"} else {"Image preview • Read only"}); }
                             _ => { ui.label("UTF-8 text • Read only"); }
                         }
                     }
@@ -417,14 +437,14 @@ impl Probe {
                     if ui.button("Add to Favorites").clicked() { self.shell.favorite(current.clone()); ui.close(); }
                 });
                 if ui.small_button("Refresh").clicked() { self.shell.browse(current.clone()); }
-                if let Some(job) = self.shell.pending_pdf.as_ref() {
+                if let Some(job) = self.shell.pending_raster.as_ref() {
                     if job.discarded {
-                        ui.weak("Finishing discarded PDF request…");
-                    } else if ui.small_button("Discard pending PDF preview").clicked() {
-                        self.shell.discard_pdf();
+                        ui.weak("Finishing discarded preview request…");
+                    } else if ui.small_button("Discard pending preview").clicked() {
+                        self.shell.discard_raster();
                     }
                 }
-                ui.weak("Preview: PDF first page, TXT/MD and bundled fixtures");
+                ui.weak("Preview: PDF first page, PNG, TXT/MD and bundled fixtures");
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     self.shell.tree(ui, &current, &mut self.active, &q, 0);
                 });
@@ -459,7 +479,11 @@ impl Probe {
                         ui.label(doc.path.display().to_string());
                         match &doc.body {
                             DocumentBody::Text(body) => { ui.label(format!("Preview   {} bytes", body.len())); }
-                            DocumentBody::Pdf(_) => { ui.label("Page   1 (preview)"); }
+                            DocumentBody::Raster(kind, texture) => {
+                                let [w,h] = texture.size();
+                                ui.label(format!("{w} × {h} px"));
+                                if *kind == RasterKind::Pdf { ui.label("Page   1 (preview)"); }
+                            }
                         }
                     } else if let Some(label) = LABELS.get(self.active) {
                         if let Ok(m) = std::fs::metadata(self.shell.base.join("fixtures").join(label)) { ui.label(format!("Size   {} bytes", m.len())); }
@@ -560,17 +584,17 @@ mod tests {
         let mut active = 0;
         let path = PathBuf::from("chosen.pdf");
         let (tx, result) = mpsc::channel();
-        shell.pending_pdf = Some(PendingPdf { path: path.clone(), new_tab: false, discarded: false, result });
+        shell.pending_raster = Some(PendingRaster { path: path.clone(), kind: RasterKind::Pdf, new_tab: false, discarded: false, result });
         shell.open(&mut active, 1, true);
         tx.send(Ok(image::RgbaImage::new(1, 1))).unwrap();
-        shell.poll_pdf(&ctx, &mut active);
+        shell.poll_raster(&ctx, &mut active);
         assert_eq!(active, 1);
         assert_eq!(shell.tabs, vec![0, 1]);
         assert!(shell.documents.is_empty());
         let (tx, result) = mpsc::channel();
-        shell.pending_pdf = Some(PendingPdf { path, new_tab: false, discarded: false, result });
+        shell.pending_raster = Some(PendingRaster { path, kind: RasterKind::Pdf, new_tab: false, discarded: false, result });
         tx.send(Err("render failed".to_owned())).unwrap();
-        shell.poll_pdf(&ctx, &mut active);
+        shell.poll_raster(&ctx, &mut active);
         assert_eq!(active, 1);
         assert_eq!(shell.tabs, vec![0, 1]);
         assert!(shell.preview_error.as_deref().unwrap().contains("render failed"));
