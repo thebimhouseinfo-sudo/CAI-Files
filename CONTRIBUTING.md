@@ -14,5 +14,5 @@ The repository is shared across developer tools and agent workflows; no orchestr
 ## Documentation traceability
 
 Before a documentation PR is ready, run `python scripts/check_doc_revisions.py` from the repository root (Python 3 and Git required).
-The script fails if Plan or Technical Proposal has missing, duplicate or stale baseline hash references.
+The script fails if Plan or Technical Proposal has missing, duplicate or stale baseline hash references, if a reference fixture no longer matches its hash in `docs/reference/README.md`, or if a relative Markdown link is broken. CI runs the same check on every pull request.
 If a baseline changes, review affected downstream documents before updating their hashes; a hash match proves revision consistency, not semantic approval.
