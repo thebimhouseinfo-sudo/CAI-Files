@@ -8,3 +8,5 @@ The PDF worker is the same executable in a separate process, limited to the bund
 No arbitrary file import, advanced picking, correct CAD selection semantics, live IFC rendering, production fault containment or native interactive pass is claimed.
 CI --self-test checks the file-engine path, not an actual GPU window. Windows desktop interaction and rendering must be observed separately.
 The OpenGL route is a new candidate, not directly comparable to the earlier eframe wgpu placeholder benchmark.
+
+PDF candidate under test is pdfium-render 0.9.5 with Chromium 8125 DLL, after two runtime crashes with 0.9.7/8179. Native C API control and shared Rust worker must pass before full build; production compatibility and security review remain open.

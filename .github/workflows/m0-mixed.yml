@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'experiments/m0/mixed/**'
+      - 'experiments/m0/pdf-check/**'
       - '.github/workflows/m0-mixed.yml'
   workflow_dispatch:
 permissions:
@@ -36,7 +37,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           New-Item -ItemType Directory -Force bundle,pdfium-dist | Out-Null
-          Invoke-WebRequest 'https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8179/pdfium-win-x64.tgz' -OutFile pdfium.tgz
+          Invoke-WebRequest 'https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8125/pdfium-win-x64.tgz' -OutFile pdfium.tgz
           Get-FileHash pdfium.tgz -Algorithm SHA256 | Format-List | Out-File bundle/PDFIUM-ARCHIVE-SHA256.txt
           tar -xzf pdfium.tgz -C pdfium-dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -49,6 +50,11 @@ jobs:
             New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
             Copy-Item $_.FullName $dest
           }
+      - name: Native PDFium C API control (no Rust wrapper)
+        shell: pwsh
+        run: |
+          python -u experiments/m0/pdf-check/native_control.py bundle/pdfium.dll bundle/fixtures/sample.pdf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Isolated PDF worker gate (same source and DLL)
         shell: pwsh
         run: |
