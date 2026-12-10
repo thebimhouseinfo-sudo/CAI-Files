@@ -23,7 +23,7 @@ pub fn render(base: &Path, source: &Path, index: u16) -> Result<(), Box<dyn std:
     eprintln!("pdf: load owned buffer ({} bytes)", bytes.len());
     let doc = pdfium.load_pdf_from_byte_vec(bytes, None)?;
     eprintln!("pdf: get page");
-    let page = doc.pages().get(index)?;
+    let page = doc.pages().get(i32::from(index))?;
     eprintln!("pdf: rasterize");
     let bitmap = page.render_with_config(&PdfRenderConfig::new().set_target_width(900).set_maximum_height(1200))?;
     eprintln!("pdf: convert raster");
