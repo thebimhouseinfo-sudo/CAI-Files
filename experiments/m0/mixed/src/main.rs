@@ -37,6 +37,13 @@ fn check(base: &Path) -> Fallible<()> {
     Ok(())
 }
 
+fn pan_delta(motion: egui::Vec2, height: f32, distance: f32, yaw: f32, pitch: f32) -> [f32; 3] {
+    let scale = 2.0 * distance * (22.5_f32.to_radians()).tan() / height.max(1.0);
+    let right = [yaw.cos(), 0.0, -yaw.sin()];
+    let up = [-yaw.sin()*pitch.sin(), pitch.cos(), -yaw.cos()*pitch.sin()];
+    std::array::from_fn(|axis| scale * (-motion.x * right[axis] + motion.y * up[axis]))
+}
+
 struct Scene { context: td::Context, model: td::Model<td::ColorMaterial> }
 mod folder_tree;
 mod shell;
@@ -85,7 +92,7 @@ impl Probe {
                     0 => {
                         let available = ui.available_size().max(egui::vec2(1.0, 1.0));
                         let native = self.pdf.resolution_vec2();
-                        let scale = (available.x / native.x).min(available.y / native.y).min(1.0) * self.shell.pdf_zoom();
+                        let scale = (available.x / native.x).min(available.y / native.y).min(1.0) * self.shell.raster_zoom(index);
                         egui::ScrollArea::both().show(ui, |ui| {
                             if ui.add(egui::Image::new((self.pdf.id(), native * scale)).sense(egui::Sense::click())).clicked() { self.shell.activate(&mut self.active, index); }
                         });
@@ -104,12 +111,8 @@ impl Probe {
                         let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::click_and_drag());
                         if response.clicked() || response.dragged() { self.shell.activate(&mut self.active, index); }
                         if response.dragged_by(egui::PointerButton::Secondary) {
-                            let d = response.drag_motion();
-                            let height = rect.height().max(1.0);
-                            let scale = 2.0 * self.distance * (22.5_f32.to_radians()).tan() / height;
-                            let right = [self.yaw.cos(), 0.0, -self.yaw.sin()];
-                            let up = [-self.yaw.sin()*self.pitch.sin(), self.pitch.cos(), -self.yaw.cos()*self.pitch.sin()];
-                            for axis in 0..3 { self.target[axis] += scale * (-d.x * right[axis] + d.y * up[axis]); }
+                            let delta = pan_delta(response.drag_motion(), rect.height(), self.distance, self.yaw, self.pitch);
+                            for (target, movement) in self.target.iter_mut().zip(delta) { *target += movement; }
                             ui.ctx().request_repaint();
                         } else if response.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift) {
                             let d = response.drag_motion();
@@ -148,10 +151,13 @@ impl Probe {
                             let native = texture.resolution_vec2();
                             let available = ui.available_size().max(egui::vec2(1.0, 1.0));
                             let scale = (available.x / native.x).min(available.y / native.y).min(1.0);
-                            let size = native * scale;
-                            if ui.add(egui::Image::new((texture.id(), size)).sense(egui::Sense::click())).clicked() {
-                                self.shell.activate(&mut self.active, index);
-                            }
+                            let size = native * scale * self.shell.raster_zoom(index);
+                            let texture_id = texture.id();
+                            egui::ScrollArea::both().show(ui, |ui| {
+                                if ui.add(egui::Image::new((texture_id, size)).sense(egui::Sense::click())).clicked() {
+                                    self.shell.activate(&mut self.active, index);
+                                }
+                            });
                         } else if let Some(body) = self.shell.text(index) {
                             egui::ScrollArea::both().show(ui, |ui| {
                                 ui.add(egui::Label::new(egui::RichText::new(body).monospace()).selectable(true));
@@ -204,4 +210,20 @@ fn run() -> Fallible<()> {
 }
 fn main() {
     if let Err(err) = run() { eprintln!("{err}"); std::process::exit(1); }
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+    #[test]
+    fn pan_moves_target_in_camera_plane_with_drag_direction() {
+        let drag = egui::vec2(12.0, 18.0);
+        let flat = pan_delta(drag, 600.0, 8.0, 0.0, 0.0);
+        assert!(flat[0] < 0.0 && flat[1] > 0.0);
+        assert_eq!(flat[2], 0.0);
+        let rotated = pan_delta(egui::vec2(12.0, 0.0), 600.0, 8.0, std::f32::consts::FRAC_PI_2, 0.0);
+        assert!(rotated[0].abs() < 1e-6 && rotated[2] > 0.0);
+        let reversed = pan_delta(-drag, 600.0, 8.0, 0.0, 0.0);
+        for (a,b) in flat.into_iter().zip(reversed) { assert!((a+b).abs() < 1e-6); }
+    }
 }

@@ -73,7 +73,7 @@ pub(super) struct Shell {
     ribbon: bool,
     full: bool,
     properties: bool,
-    pdf_zoom: f32,
+    raster_zoom: HashMap<usize, f32>,
     pub(super) theme: Mode,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,7 +105,7 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>) -> Self {
         let folder = base.join("fixtures");
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, pdf_zoom: 1.0, theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None };
+        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None };
         out.browse(folder);
         out
     }
@@ -271,7 +271,22 @@ impl Shell {
     fn favorite(&mut self, folder: PathBuf) {
         if !self.favorite_paths.contains(&folder) { self.favorite_paths.push(folder); }
     }
-    pub(super) fn pdf_zoom(&self) -> f32 { self.pdf_zoom }
+    pub(super) fn raster_zoom(&self, index: usize) -> f32 {
+        self.raster_zoom.get(&index).copied().unwrap_or(1.0)
+    }
+    fn change_zoom(&mut self, index: usize, factor: Option<f32>) {
+        if let Some(factor) = factor {
+            let zoom = (self.raster_zoom(index) * factor).clamp(0.25, 4.0);
+            self.raster_zoom.insert(index, zoom);
+        } else {
+            self.raster_zoom.remove(&index);
+        }
+    }
+    fn zoom_controls(&mut self, ui: &mut egui::Ui, index: usize) {
+        if ui.button("Fit").clicked() { self.change_zoom(index, None); }
+        if ui.button("Zoom +").clicked() { self.change_zoom(index, Some(1.2)); }
+        if ui.button("Zoom −").clicked() { self.change_zoom(index, Some(1.0 / 1.2)); }
+    }
     fn open(&mut self, active: &mut usize, index: usize, new_tab: bool) {
         self.discard_raster();
         if !self.tabs.contains(&index) {
@@ -280,6 +295,7 @@ impl Shell {
             } else if let Some(pos) = self.tabs.iter().position(|x| *x == *active) {
                 self.tabs[pos] = index;
                 self.documents.remove(active);
+                self.raster_zoom.remove(active);
             }
         }
         *active = index;
@@ -290,6 +306,7 @@ impl Shell {
         if let Some(pos) = self.tabs.iter().position(|x| *x == index) {
             self.tabs.remove(pos);
             self.documents.remove(&index);
+            self.raster_zoom.remove(&index);
             if *active == index {
                 *active = self.tabs.get(pos.saturating_sub(1)).copied().unwrap_or(0);
             }
@@ -365,9 +382,7 @@ impl Probe {
                     } else {
                         match self.active {
                             0 => {
-                                if ui.button("Fit Page").clicked() { self.shell.pdf_zoom = 1.0; }
-                                if ui.button("Zoom +").clicked() { self.shell.pdf_zoom = (self.shell.pdf_zoom * 1.2).min(4.0); }
-                                if ui.button("Zoom -").clicked() { self.shell.pdf_zoom = (self.shell.pdf_zoom / 1.2).max(0.25); }
+                                self.shell.zoom_controls(ui, self.active);
                                 ui.label("Page 1 / 1");
                             }
                             1 => { ui.label("Equipment sheet • Read only"); }
@@ -376,7 +391,10 @@ impl Probe {
                                 if ui.button("Show All").clicked() { self.visible = [true; 2]; }
                                 ui.weak("Shift+left: orbit   |   Right drag: pan   |   Wheel: zoom");
                             }
-                            _ if self.shell.raster(self.active).is_some() => { ui.label(if self.shell.kind(self.active) == "PDF" {"First page preview • Read only"} else {"Image preview • Read only"}); }
+                            _ if self.shell.raster(self.active).is_some() => {
+                                self.shell.zoom_controls(ui, self.active);
+                                ui.label(if self.shell.kind(self.active) == "PDF" {"First page preview • Read only"} else {"Image preview • Read only"});
+                            }
                             _ => { ui.label("UTF-8 text • Read only"); }
                         }
                     }
@@ -598,6 +616,23 @@ mod tests {
         assert_eq!(active, 1);
         assert_eq!(shell.tabs, vec![0, 1]);
         assert!(shell.preview_error.as_deref().unwrap().contains("render failed"));
+    }
+
+    #[test]
+    fn zoom_is_local_to_each_tab_and_is_discarded_on_close() {
+        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None);
+        let mut active = 0;
+        shell.change_zoom(0, Some(2.0));
+        assert_eq!(shell.raster_zoom(0), 2.0);
+        shell.open(&mut active, 1, true);
+        shell.change_zoom(1, Some(99.0));
+        assert_eq!(shell.raster_zoom(1), 4.0);
+        assert_eq!(shell.raster_zoom(0), 2.0);
+        shell.change_zoom(0, None);
+        assert_eq!(shell.raster_zoom(0), 1.0);
+        shell.close(&mut active, 1);
+        assert_eq!(shell.raster_zoom(1), 1.0);
+        assert_eq!(active, 0);
     }
 
 }
