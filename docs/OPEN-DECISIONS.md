@@ -7,7 +7,7 @@ Resolve blocking decisions before the affected work; record evidence and revisio
 | ID | Decision / recommendation | Owner | Gate / status |
 |---|---|---|---|
 | OD01 | Use class and license: recommend designing for potential commercial redistribution, private repo and no new license grant until Human decides. | Human + license review | Before dependency adoption/distribution; OPEN |
-| OD02 | Windows x64 first; macOS portability, not necessarily same release. | Human + Planner | Before formal Plan; OPEN |
+| OD02 | Windows x64 first; macOS portability, not necessarily same release. | Human + Planner | Before Plan approval / host selection; OPEN |
 | OD03 | macOS modifier mapping: Command+left adds, Command+right removes; native Ctrl+click remains context menu. | Designer + Tester | Native target feasibility; PROPOSED |
 | OD04 | Exact Office extensions/fidelity, IFC schema/geometry coverage and IFC/GLB properties; no universal IFC claim. | Technical Lead + Tester | M0 real fixtures; OPEN |
 | OD05 | 3D rectangle Window/Crossing and occluded-object inclusion, Isolate Selected and restore semantics, mixed visibility indicator, Ctrl+drag in 3D. | Designer + Human | Before relevant implementation; OPEN |
