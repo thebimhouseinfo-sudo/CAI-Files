@@ -5,7 +5,7 @@ Criteria revision: a0fb656448cc9c1e28b987855e7a78c1363b55ff
 Minimum requirements revision: 303b58f6ba030c2ee17a70fbb7a12f7f7d9040ad
 
 
-## Implementation order — 2026-12-11
+## Three staged Windows deliveries — 2026-12-11
 
 The owner set the following priority for ongoing CAI-Files development. This changes sequencing, not Phase 1 acceptance criteria or open technical decisions.
 
@@ -13,7 +13,7 @@ The owner set the following priority for ongoing CAI-Files development. This cha
 2. **Excel, Word, TXT, Markdown (W4):** extend the existing XLSX and text previews and qualify Word against real documents. Record supported formats and fidelity; do not substitute a mock or silent fallback.
 3. **Other file types and remaining 3D work (W4/W5):** continue once the earlier priorities are sufficiently complete. Preserve the existing IFC path and regression coverage; do not remove it or expand 3D ahead of the new priorities.
 
-Use internal Windows CI throughout. Deliver one complete package for the owner's installation and test, not separate packages per group. Keep the draft branch unmerged.
+Deliver exactly these three functional packages, in sequence, as cumulative Windows builds. Each package keeps the previously delivered functionality. A package ships only after its own scope has been checked and limitations documented; later groups do not block delivery of a ready earlier package. Label internal CI artifacts as test-only; do not send interim builds between packages. Keep the draft branch unmerged. This does not authorize making the repository or artifacts public.
 
 ## 1. Objective and approach
 
