@@ -69,6 +69,7 @@ pub(super) struct Shell {
     folder: PathBuf,
     folder_rows: HashMap<PathBuf, Result<Vec<Entry>, String>>,
     folder_error: Option<String>,
+    new_folder: Option<NewFolder>,
     view_ribbon: bool,
     ribbon: bool,
     full: bool,
@@ -109,17 +110,27 @@ struct PendingRaster {
     result: mpsc::Receiver<Result<RenderedRaster, String>>,
 }
 
+struct NewFolder { parent: PathBuf, name: String, error: Option<String> }
+
+fn copy_path_action(ui: &mut egui::Ui, path: &Path) {
+    if ui.button("Copy Path").clicked() {
+        ui.ctx().copy_text(path.display().to_string());
+        ui.close();
+    }
+}
+
 impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>) -> Self {
         let folder = base.join("fixtures");
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None };
+        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, new_folder: None };
         out.browse(folder);
         out
     }
     fn browse(&mut self, folder: PathBuf) -> bool {
         match folder_tree::children(&folder) {
             Ok(entries) => {
+                if self.folder != folder { self.new_folder = None; }
                 self.folder_rows.clear();
                 self.folder_rows.insert(folder.clone(), Ok(entries));
                 self.folder_error = None;
@@ -130,6 +141,40 @@ impl Shell {
             Err(err) => {
                 self.folder_error = Some(format!("Cannot open {}: {err}", folder.display()));
                 false
+            }
+        }
+    }
+    fn begin_new_folder(&mut self, parent: &Path) {
+        self.new_folder = Some(NewFolder { parent: parent.to_owned(), name: String::new(), error: None });
+    }
+    fn folder_actions(&mut self, ui: &mut egui::Ui, folder: &Path) {
+        if ui.button("New Folder…").clicked() { self.begin_new_folder(folder); ui.close(); }
+        copy_path_action(ui, folder);
+        if ui.button("Add to Favorites").clicked() { self.favorite(folder.to_owned()); ui.close(); }
+    }
+    fn new_folder_form(&mut self, ui: &mut egui::Ui) {
+        let Some(form) = &mut self.new_folder else { return; };
+        let mut save = false;
+        let mut cancel = false;
+        ui.group(|ui| {
+            ui.strong("New Folder");
+            ui.weak(format!("In {}", form.parent.display()));
+            let field = ui.add(egui::TextEdit::singleline(&mut form.name).hint_text("Folder name"));
+            save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.horizontal(|ui| {
+                save |= ui.button("Create").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+            if let Some(err) = &form.error { ui.label(err); }
+        });
+        if cancel { self.new_folder = None; }
+        else if save {
+            match folder_tree::create_folder(&form.parent, &form.name) {
+                Ok(_) => {
+                    self.folder_rows.remove(&form.parent);
+                    self.new_folder = None;
+                }
+                Err(err) => form.error = Some(format!("Folder not created: {err}")),
             }
         }
     }
@@ -151,9 +196,7 @@ impl Shell {
                 let header = egui::CollapsingHeader::new(entry.name)
                     .id_salt(&path)
                     .show(ui, |ui| self.tree(ui, &path, active, q, depth + 1));
-                header.header_response.on_hover_text(path.display().to_string()).context_menu(|ui| {
-                    if ui.button("Add to Favorites").clicked() { self.favorite(path.clone()); ui.close(); }
-                });
+                header.header_response.on_hover_text(path.display().to_string()).context_menu(|ui| self.folder_actions(ui, &path));
                 continue;
             }
             if !entry.name.to_lowercase().contains(q) { continue; }
@@ -165,6 +208,7 @@ impl Shell {
                         self.open(active, i, false);
                     }
                     row.context_menu(|ui| {
+                        copy_path_action(ui, &path);
                         if ui.button("View in New Tab").clicked() { self.open(active, i, true); ui.close(); }
                     });
                 } else if entry.kind == Kind::File && super::text_preview::accepts(&path) {
@@ -174,6 +218,7 @@ impl Shell {
                         self.open_text(active, &path, false);
                     }
                     row.context_menu(|ui| {
+                        copy_path_action(ui, &path);
                         if ui.button("View in New Tab").clicked() { self.open_text(active, &path, true); ui.close(); }
                     });
                 } else if let Some(kind) = (entry.kind == Kind::File).then(|| RasterKind::select(&path)).flatten() {
@@ -183,10 +228,12 @@ impl Shell {
                         self.open_raster(ui.ctx(), active, &path, kind, false);
                     }
                     row.context_menu(|ui| {
+                        copy_path_action(ui, &path);
                         if ui.button("View in New Tab").clicked() { self.open_raster(ui.ctx(), active, &path, kind, true); ui.close(); }
                     });
                 } else {
-                    ui.label(entry.name).on_hover_text("Listed only; preview is unavailable for this format.");
+                    ui.label(entry.name).on_hover_text("Listed only; preview is unavailable for this format.")
+                        .context_menu(|ui| copy_path_action(ui, &path));
                 }
             });
         }
@@ -513,10 +560,12 @@ impl Probe {
                 let q = self.shell.search.to_lowercase();
                 let current = self.shell.folder.clone();
                 let label = current.file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| current.display().to_string());
-                let current_row = ui.selectable_label(false, RichText::new(label).strong()).on_hover_text(current.display().to_string());
-                current_row.context_menu(|ui| {
-                    if ui.button("Add to Favorites").clicked() { self.shell.favorite(current.clone()); ui.close(); }
+                ui.horizontal(|ui| {
+                    let current_row = ui.selectable_label(false, RichText::new(label).strong()).on_hover_text(current.display().to_string());
+                    current_row.context_menu(|ui| self.shell.folder_actions(ui, &current));
+                    if ui.small_button("+").on_hover_text("New Folder").clicked() { self.shell.begin_new_folder(&current); }
                 });
+                self.shell.new_folder_form(ui);
                 if ui.small_button("Refresh").clicked() { self.shell.browse(current.clone()); }
                 if let Some(job) = self.shell.pending_raster.as_ref() {
                     if job.discarded {

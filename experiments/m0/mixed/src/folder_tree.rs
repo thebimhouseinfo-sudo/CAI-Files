@@ -50,6 +50,26 @@ fn natural_cmp(mut a: &[u8], mut b: &[u8]) -> Ordering {
     a.len().cmp(&b.len())
 }
 
+pub(super) fn create_folder(parent: &Path, name: &str) -> io::Result<PathBuf> {
+    if !parent.is_absolute() || !std::fs::symlink_metadata(parent)?.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Destination must be an existing absolute directory"));
+    }
+    let reserved_stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let legacy_device = ["COM", "LPT"].into_iter().any(|prefix| {
+        reserved_stem.strip_prefix(prefix).is_some_and(|suffix|
+            matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+    });
+    if name.is_empty() || name.ends_with([' ', '.']) || matches!(name, "." | "..") ||
+        name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')) ||
+        matches!(reserved_stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || legacy_device {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Enter one valid folder name, without a path"));
+    }
+    let child = parent.join(name);
+    // One exclusive OS operation. Existing paths and data are never replaced.
+    std::fs::create_dir(&child)?;
+    Ok(child)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +100,23 @@ mod tests {
         assert_eq!(natural_cmp(b"rev99999999999999999999999", b"rev100000000000000000000000"), Ordering::Less);
         assert_eq!(natural_cmp(b"plan1", b"plan10"), Ordering::Less);
         assert_eq!(natural_cmp(b"f2-a", b"f2-b"), Ordering::Less);
+    }
+
+    #[test]
+    fn creates_only_the_named_child_and_never_overwrites() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!("cai-new-{}-{unique}", std::process::id())));
+        std::fs::create_dir(&root.0).unwrap();
+        std::fs::write(root.0.join("existing"), b"keep me").unwrap();
+        for name in ["", ".", "..", "../bad", "a/b", "a\\b", "C:x", "bad. ", "CON.txt", "LPT¹", "existing"] {
+            assert!(create_folder(&root.0, name).is_err(), "accepted {name:?}");
+        }
+        let created = create_folder(&root.0, "Hồ sơ 2").unwrap();
+        assert!(created.is_dir());
+        assert_eq!(created.parent(), Some(root.0.as_path()));
+        assert!(create_folder(&root.0, "Hồ sơ 2").is_err());
+        assert_eq!(std::fs::read(root.0.join("existing")).unwrap(), b"keep me");
+        assert_eq!(children(&root.0).unwrap().len(), 2);
     }
 
 }
