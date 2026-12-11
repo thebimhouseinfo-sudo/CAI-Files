@@ -569,7 +569,7 @@ impl Probe {
                             _ if self.shell.ifc(self.active).is_some() => {
                                 if let Some(view) = self.shell.ifc_mut(self.active) {
                                     if ui.button("Fit").clicked() { view.pose.reset(); }
-                                    if ui.button("Show All").clicked() { view.visible.fill(true); }
+                                    if ui.button("Show All").clicked() { view.visible.show_all(); }
                                 }
                                 ui.weak("Shift+left: orbit   |   Right drag: pan   |   Wheel: zoom");
                             }
@@ -678,13 +678,13 @@ impl Probe {
                 }
                 if object_tree {
                     if let Some(view) = self.shell.ifc_mut(self.active) {
-                        if ui.button("Show All").clicked() { view.visible.fill(true); }
+                        if ui.button("Show All").clicked() { view.visible.show_all(); }
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             for (id, parts) in &view.parts {
-                                let mut shown = parts.iter().all(|&part| view.visible[part]);
+                                let mut shown = view.visible.shown(parts);
                                 let label = format!("#{id}");
                                 let row = ui.checkbox(&mut shown, label);
-                                if row.changed() { for &part in parts { view.visible[part] = shown; } }
+                                if row.changed() { view.visible.set(parts, shown); }
                                 if let Some(global) = view.globals.get(id) { row.on_hover_text(global); }
                             }
                         });

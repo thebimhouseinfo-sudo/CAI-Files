@@ -57,7 +57,7 @@ struct IfcView {
     pose: CameraPose,
     parts: std::collections::BTreeMap<u32, Vec<usize>>,
     globals: std::collections::BTreeMap<u32, String>,
-    visible: Vec<bool>,
+    visible: ifc_scene::Visibility,
     triangles: usize,
 }
 impl IfcView {
@@ -68,7 +68,7 @@ impl IfcView {
             scene: Arc::new(egui::mutex::Mutex::new(Scene { context: context.clone(), model: gpu })),
             pose: CameraPose::new(model.center, model.radius * 3.5),
             parts: model.parts_by_entity, globals: model.globals,
-            visible: vec![true; count], triangles: model.triangles,
+            visible: ifc_scene::Visibility::new(count), triangles: model.triangles,
         })
     }
 }
@@ -113,7 +113,7 @@ impl Probe {
         let (pose, scene, visible) = if index == 2 {
             (&mut self.fixture_camera, Arc::clone(&self.scene), self.visible.to_vec())
         } else if let Some(view) = self.shell.ifc_mut(index) {
-            (&mut view.pose, Arc::clone(&view.scene), view.visible.clone())
+            (&mut view.pose, Arc::clone(&view.scene), view.visible.snapshot())
         } else { return; };
         if response.dragged_by(egui::PointerButton::Secondary) {
             let delta = pan_delta(response.drag_motion(), rect.height(), pose.distance, pose.yaw, pose.pitch);

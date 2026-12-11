@@ -54,3 +54,57 @@ pub(super) fn load(path: &Path) -> Result<IfcScene, Box<dyn std::error::Error>> 
     }
     Ok(IfcScene { model, parts_by_entity: geometry.mesh_parts_by_entity, globals, triangles, center, radius })
 }
+
+#[derive(Clone)]
+pub(super) struct Visibility(Vec<bool>);
+impl Visibility {
+    pub fn new(parts: usize) -> Self { Self(vec![true; parts]) }
+    pub fn shown(&self, parts: &[usize]) -> bool {
+        parts.iter().all(|&i| self.0.get(i).copied().unwrap_or(false))
+    }
+    pub fn set(&mut self, parts: &[usize], shown: bool) {
+        for &i in parts { if let Some(value) = self.0.get_mut(i) { *value = shown; } }
+    }
+    pub fn show_all(&mut self) { self.0.fill(true); }
+    pub fn snapshot(&self) -> Vec<bool> { self.0.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn two_occurrences_of_shared_geometry_hide_independently_by_view() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ifc/fixtures/shared-ducts.ifc");
+        let before = fs::read(&path).unwrap();
+        let scene = load(&path).expect("shared shape, two placements");
+        let a = &scene.parts_by_entity[&30];
+        let b = &scene.parts_by_entity[&31];
+        assert!(!a.is_empty() && !b.is_empty());
+        assert!(a.iter().all(|part| !b.contains(part)));
+        let center = |parts: &[usize]| {
+            let mut low = [f32::INFINITY; 3];
+            let mut high = [f32::NEG_INFINITY; 3];
+            for &part in parts {
+                let Geometry::Triangles(mesh) = &scene.model.geometries[part].geometry else { panic!("expected triangles"); };
+                let Positions::F32(points) = &mesh.positions else { panic!("expected f32 positions"); };
+                for point in points {
+                    for axis in 0..3 { low[axis] = low[axis].min(point[axis]); high[axis] = high[axis].max(point[axis]); }
+                }
+            }
+            std::array::from_fn::<_,3,_>(|axis| (low[axis] + high[axis]) * 0.5)
+        };
+        let offset = center(a).into_iter().zip(center(b)).map(|(a,b)| (a-b).powi(2)).sum::<f32>().sqrt();
+        assert!((offset - 4.0).abs() < 1e-3, "expected distinct 4m placements, got {offset}");
+        assert_eq!(scene.globals[&30], "0000000000000000000002");
+        assert_eq!(scene.globals[&31], "0000000000000000000003");
+        let mut view = Visibility::new(scene.model.geometries.len());
+        let other = Visibility::new(scene.model.geometries.len());
+        view.set(a, false);
+        assert!(!view.shown(a));
+        assert!(view.shown(b));
+        assert!(other.shown(a) && other.shown(b));
+        view.show_all();
+        assert!(view.shown(a) && view.shown(b));
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+}
