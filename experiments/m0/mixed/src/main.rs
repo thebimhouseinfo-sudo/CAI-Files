@@ -51,6 +51,7 @@ mod theme;
 mod text_preview;
 mod image_preview;
 mod xlsx_preview;
+mod ifc_scene;
 struct Probe {
     shell: shell::Shell,
     mode: usize,
@@ -208,6 +209,18 @@ fn run() -> Fallible<()> {
                 println!("PASS: selected PDF page {page} raster={}x{} pages={}", rendered.image.width(), rendered.image.height(), rendered.pages);
                 Ok(())
             }
+        }
+        Some("--ifc-preview-check") => {
+            let path = args.next().map(PathBuf::from).ok_or("expected IFC path")?;
+            let scene = ifc_scene::load(&path)?;
+            let mapped = scene.parts_by_entity.iter().all(|(id, parts)| parts.iter().all(|&part| {
+                scene.model.geometries.get(part).is_some_and(|entry| entry.name == format!("#{id}"))
+            }));
+            if !mapped { return Err("IFC source-to-mesh mapping is invalid".into()); }
+            println!("ifc={} entities={} primitives={} triangles={} #30={}", scene.model.name,
+                scene.parts_by_entity.len(), scene.model.geometries.len(), scene.triangles,
+                scene.globals.get(&30).map(String::as_str).unwrap_or("-"));
+            Ok(())
         }
         Some("--xlsx-preview-check") => {
             let path = args.next().map(PathBuf::from).ok_or("expected XLSX path")?;

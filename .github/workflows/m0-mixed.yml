@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'experiments/m0/mixed/**'
+      - 'experiments/m0/ifc/**'
       - 'experiments/m0/pdf-check/**'
       - '.github/workflows/m0-mixed.yml'
   workflow_dispatch:
@@ -131,6 +132,16 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $result -ne 'sheet=Drawing list first=MEP-104 rows=1 clipped=true') { throw "Unexpected XLSX preview result: $result" }
           if ((Get-FileHash $p).Hash -ne $before) { throw 'Workbook changed' }
           Write-Host $result
+      - name: Verify selected IFC converts into the mixed viewer CPU model
+        shell: pwsh
+        run: |
+          $p=Join-Path $env:RUNNER_TEMP 'geometry proof.ifc'
+          Copy-Item experiments/m0/ifc/fixtures/duct.ifc $p
+          $before=(Get-FileHash $p).Hash
+          $result= & .\bundle\cai-m0-mixed.exe --ifc-preview-check $p
+          if ($LASTEXITCODE -ne 0 -or "$result" -notmatch '^ifc=geometry proof.ifc entities=[1-9]\d* primitives=[1-9]\d* triangles=[1-9]\d+ #30=0000000000000000000002$') { throw "Unexpected IFC result: $result" }
+          if ((Get-FileHash $p).Hash -ne $before) { throw 'IFC source changed' }
+          Write-Host "$result ; CPU only"
       - uses: actions/upload-artifact@v4
         with:
           name: cai-m0-mixed-windows-portable
