@@ -111,10 +111,35 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $before=(Get-FileHash $chosen).Hash
           $portrait= & .\bundle\cai-m0-mixed.exe --pdf-preview-check $chosen 0
-          if ($LASTEXITCODE -ne 0 -or -not ("$portrait" -match 'page 0 raster=(\d+)x(\d+)')) { throw "Portrait failed: $portrait" }
+          if ($LASTEXITCODE -ne 0 -or -not ("$portrait" -match 'page 0 raster=(\d+)x(\d+) pages=2)) { throw "Portrait failed: $portrait" }
           if ([int]$Matches[1] -ge [int]$Matches[2]) { throw 'Wrong portrait page' }
           $landscape= & .\bundle\cai-m0-mixed.exe --pdf-preview-check $chosen 1
           if ($LASTEXITCODE -ne 0 -or -not ("$landscape" -match 'page 1 raster=(\d+)x(\d+)')) { throw "Landscape failed: $landscape" }
+          if ([int]$Matches[1] -le [int]$Matches[2]) { throw 'Wrong landscape page' }
+          $p=Start-Process -FilePath (Resolve-Path bundle/cai-m0-mixed.exe).Path -ArgumentList ('--pdf-preview-check "{0}" 2' -f $chosen) -RedirectStandardOutput bad-page.out -RedirectStandardError bad-page.log -PassThru -Wait
+          if ($p.ExitCode -eq 0) { throw 'Nonexistent page was accepted' }
+          if ((Get-FileHash $chosen).Hash -ne $before) { throw 'Selected PDF changed' }
+          Write-Host "$portrait / $landscape; nonexistent page rejected; source unchanged"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cai-m0-mixed-windows-portable
+          path: bundle/
+          if-no-files-found: error
+)) { throw "Portrait failed: $portrait" }
+          if ([int]$Matches[1] -ge [int]$Matches[2]) { throw 'Wrong portrait page' }
+          $landscape= & .\bundle\cai-m0-mixed.exe --pdf-preview-check $chosen 1
+          if ($LASTEXITCODE -ne 0 -or -not ("$landscape" -match 'page 1 raster=(\d+)x(\d+) pages=2)) { throw "Landscape failed: $landscape" }
+          if ([int]$Matches[1] -le [int]$Matches[2]) { throw 'Wrong landscape page' }
+          $p=Start-Process -FilePath (Resolve-Path bundle/cai-m0-mixed.exe).Path -ArgumentList ('--pdf-preview-check "{0}" 2' -f $chosen) -RedirectStandardOutput bad-page.out -RedirectStandardError bad-page.log -PassThru -Wait
+          if ($p.ExitCode -eq 0) { throw 'Nonexistent page was accepted' }
+          if ((Get-FileHash $chosen).Hash -ne $before) { throw 'Selected PDF changed' }
+          Write-Host "$portrait / $landscape; nonexistent page rejected; source unchanged"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cai-m0-mixed-windows-portable
+          path: bundle/
+          if-no-files-found: error
+)) { throw "Landscape failed: $landscape" }
           if ([int]$Matches[1] -le [int]$Matches[2]) { throw 'Wrong landscape page' }
           $p=Start-Process -FilePath (Resolve-Path bundle/cai-m0-mixed.exe).Path -ArgumentList ('--pdf-preview-check "{0}" 2' -f $chosen) -RedirectStandardOutput bad-page.out -RedirectStandardError bad-page.log -PassThru -Wait
           if ($p.ExitCode -eq 0) { throw 'Nonexistent page was accepted' }

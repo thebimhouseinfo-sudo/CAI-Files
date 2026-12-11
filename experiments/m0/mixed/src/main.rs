@@ -185,14 +185,14 @@ fn run() -> Fallible<()> {
     match verb.as_deref().and_then(|v| v.to_str()) {
         Some("--pdf-worker" | "--pdf-preview-check") => {
             let path = args.next().map(PathBuf::from).ok_or("expected PDF path")?;
-            let page: u16 = args.next().ok_or("expected zero-based page number")?
+            let page: u32 = args.next().ok_or("expected zero-based page number")?
                 .to_str().ok_or("invalid page number")?.parse()?;
             if args.next().is_some() { return Err("unexpected PDF argument".into()); }
             if verb.as_deref().and_then(|v| v.to_str()) == Some("--pdf-worker") {
                 pdf_worker::render(&base, &path, page)
             } else {
-                let img = pdf_preview::raster(&path, page)?;
-                println!("PASS: selected PDF page {page} raster={}x{}", img.width(), img.height());
+                let rendered = pdf_preview::render(&path, page)?;
+                println!("PASS: selected PDF page {page} raster={}x{} pages={}", rendered.image.width(), rendered.image.height(), rendered.pages);
                 Ok(())
             }
         }

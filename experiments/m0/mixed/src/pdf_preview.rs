@@ -1,7 +1,16 @@
 //! Parent-side process isolation for PDFium preview. No GUI dependencies.
 use std::{io::Read, path::Path, process::{Command, Stdio}, thread, time::{Duration, Instant}};
 
-pub(super) fn raster(path: &Path, page: u16) -> Result<image::RgbaImage, String> {
+pub(super) struct PdfRaster {
+    pub image: image::RgbaImage,
+    pub pages: u32,
+}
+
+pub(super) fn raster(path: &Path, page: u32) -> Result<image::RgbaImage, String> {
+    render(path, page).map(|result| result.image)
+}
+
+pub(super) fn render(path: &Path, page: u32) -> Result<PdfRaster, String> {
     const DEADLINE: Duration = Duration::from_secs(20);
     const MAX_PNG: u64 = 8 * 1024 * 1024;
     const MAX_DIAGNOSTIC: u64 = 16 * 1024;
@@ -52,5 +61,10 @@ pub(super) fn raster(path: &Path, page: u16) -> Result<image::RgbaImage, String>
     if img.width() == 0 || img.height() == 0 || img.width() > 900 || img.height() > 1200 { 
         return Err("PDF raster dimensions are outside the expected envelope".into());
     }
-    Ok(img)
+    let pages = String::from_utf8_lossy(&error).lines()
+        .find_map(|line| line.strip_prefix("CAI_PDF_PAGE_COUNT="))
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|&count| page < count)
+        .ok_or("Missing or invalid PDF page count")?;
+    Ok(PdfRaster { image: img, pages })
 }

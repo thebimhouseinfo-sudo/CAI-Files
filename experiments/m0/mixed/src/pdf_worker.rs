@@ -7,7 +7,7 @@ pub fn accepts(path: &Path) -> bool {
 }
 use pdfium_render::prelude::*;
 
-pub fn render(base: &Path, source: &Path, index: u16) -> Result<(), Box<dyn std::error::Error>> {
+pub fn render(base: &Path, source: &Path, index: u32) -> Result<(), Box<dyn std::error::Error>> {
     if !source.is_absolute() || !accepts(source) || !std::fs::symlink_metadata(source)?.is_file() {
         return Err("PDF source must be an absolute path to a regular PDF file".into());
     }
@@ -23,7 +23,9 @@ pub fn render(base: &Path, source: &Path, index: u16) -> Result<(), Box<dyn std:
     eprintln!("pdf: load owned buffer ({} bytes)", bytes.len());
     let doc = pdfium.load_pdf_from_byte_vec(bytes, None)?;
     eprintln!("pdf: get page");
-    let page = doc.pages().get(i32::from(index))?;
+    let pages = doc.pages();
+    let page = pages.get(i32::try_from(index)?)?;
+    eprintln!("CAI_PDF_PAGE_COUNT={}", pages.len());
     eprintln!("pdf: rasterize");
     let bitmap = page.render_with_config(&PdfRenderConfig::new().set_target_width(900).set_maximum_height(1200))?;
     eprintln!("pdf: convert raster");
