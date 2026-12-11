@@ -1,16 +1,83 @@
+//! CPU-only IFC extraction for an eventual native viewport. No app or GPU coupling.
+use std::{collections::BTreeMap, error::Error, fmt};
+use ifc_lite_processing::{process, ProcessingRequest};
+
+const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_VERTICES: usize = 2_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadError { InputSize, GeometrySize, InvalidMesh(u32), NoGeometry }
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InputSize => f.write_str("IFC source is empty or exceeds this preview limit"),
+            Self::GeometrySize => f.write_str("IFC geometry exceeds this preview limit"),
+            Self::InvalidMesh(id) => write!(f, "Invalid triangle geometry for IFC entity #{id}"),
+            Self::NoGeometry => f.write_str("No supported triangle geometry in IFC source"),
+        }
+    }
+}
+impl Error for LoadError {}
+
+pub struct IfcMesh {
+    pub express_id: u32,
+    pub global_id: Option<String>,
+    pub positions: Vec<f32>,
+    pub indices: Vec<u32>,
+}
+
+pub struct IfcGeometry {
+    pub meshes: Vec<IfcMesh>,
+    // An occurrence can own several parts, e.g. styled geometry. Consumers use the
+    // owning entity, not a shared triangle-buffer index, for pick/hide operations.
+    pub mesh_parts_by_entity: BTreeMap<u32, Vec<usize>>,
+}
+
+pub fn load_geometry(source: &[u8]) -> Result<IfcGeometry, LoadError> {
+    if source.is_empty() || source.len() > MAX_INPUT_BYTES { return Err(LoadError::InputSize); }
+    let result = process(source, &ProcessingRequest::full_pass(), &mut ());
+    let mut geometry = IfcGeometry { meshes: Vec::new(), mesh_parts_by_entity: BTreeMap::new() };
+    let mut total_vertices = 0_usize;
+    for mesh in result.meshes {
+        let id = u32::try_from(mesh.express_id).map_err(|_| LoadError::InvalidMesh(0))?;
+        let vertices = mesh.positions.len() / 3;
+        if vertices == 0 || mesh.positions.len() % 3 != 0 || mesh.indices.is_empty() || mesh.indices.len() % 3 != 0 ||
+            mesh.positions.iter().any(|v| !v.is_finite()) ||
+            mesh.indices.iter().any(|&n| n as usize >= vertices) {
+            return Err(LoadError::InvalidMesh(id));
+        }
+        total_vertices = total_vertices.saturating_add(vertices);
+        if total_vertices > MAX_VERTICES { return Err(LoadError::GeometrySize); }
+        let index = geometry.meshes.len();
+        geometry.mesh_parts_by_entity.entry(id).or_default().push(index);
+        geometry.meshes.push(IfcMesh {
+            express_id: id,
+            global_id: mesh.global_id.map(|s| s.to_string()),
+            positions: mesh.positions.into_iter().map(|x| x as f32).collect(),
+            indices: mesh.indices.into_iter().map(|x| x as u32).collect(),
+        });
+    }
+    if geometry.meshes.is_empty() { return Err(LoadError::NoGeometry); }
+    Ok(geometry)
+}
+
 #[cfg(test)]
 mod tests {
-    use ifc_lite_processing::{process, ProcessingRequest};
+    use super::*;
 
     #[test]
     fn authored_duct_extrusion_produces_mesh_with_source_identity() {
         let bytes = include_bytes!("../fixtures/duct.ifc");
         let started = std::time::Instant::now();
-        let result = process(bytes, &ProcessingRequest::full_pass(), &mut ());
+        let result = load_geometry(bytes).expect("valid authored fixture");
         let meshes: Vec<_> = result.meshes.iter()
             .filter(|mesh| mesh.express_id == 30)
             .collect();
         assert!(!meshes.is_empty(), "no actual duct mesh: {}", result.meshes.len());
+        let parts = &result.mesh_parts_by_entity[&30];
+        assert_eq!(parts.len(), meshes.len());
+        assert!(parts.iter().all(|&i| result.meshes[i].express_id == 30));
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
         let mut triangles = 0;
@@ -36,5 +103,9 @@ mod tests {
         }
         assert!(triangles >= 12);
         println!("duct mesh: triangles={triangles}, dimensions={dimensions:?}, time={:?}", started.elapsed());
+    }
+    #[test]
+    fn empty_input_is_not_an_empty_successful_view() {
+        assert!(matches!(load_geometry(b""), Err(LoadError::InputSize)));
     }
 }

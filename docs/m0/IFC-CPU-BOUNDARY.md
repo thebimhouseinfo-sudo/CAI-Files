@@ -1,0 +1,5 @@
+# M0 IFC CPU geometry boundary
+
+The existing IFC-Lite spike now exports a narrow reusable CPU extractor. It keeps EXPRESS ids, optional IFC GlobalId, triangle indices and positions, and groups all mesh parts by the originating IFC entity rather than assuming one mesh per occurrence. It rejects empty input, zero usable meshes, invalid mesh envelopes and oversized projected geometry. Input/output size checks are not an isolation or CPU bound on the underlying parser.
+
+CI exercises the same public extractor on the authored duct IFC with actual triangle bounds, valid connectivity and matching source identity; this is deliberately not proof of arbitrary IFC coverage or GUI integration. First GUI acceptance should use two independent occurrences sharing one representation, verify pick/hide per occurrence and per tab, and compare source IFC bytes before/after inspection. Unit/placement accuracy for real projects, parser failure containment, native viewer integration and final host/license decisions remain open.
