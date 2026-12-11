@@ -78,36 +78,39 @@ pub(super) struct Shell {
     pub(super) theme: Mode,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RasterKind { Pdf, Png }
-impl RasterKind {
+enum PreviewKind { Pdf, Png, Xlsx }
+impl PreviewKind {
     fn select(path: &Path) -> Option<Self> {
         if super::pdf_worker::accepts(path) { Some(Self::Pdf) }
-        else if super::image_preview::accepts(path) { Some(Self::Png) } else { None }
+        else if super::image_preview::accepts(path) { Some(Self::Png) }
+        else if super::xlsx_preview::accepts(path) { Some(Self::Xlsx) } else { None }
     }
-    fn render(self, path: &Path, page: u32) -> Result<RenderedRaster, String> {
+    fn render(self, path: &Path, page: u32) -> Result<Decoded, String> {
         match self {
             Self::Pdf => {
                 let r = super::pdf_preview::render(path, page)?;
-                Ok(RenderedRaster { image: r.image, pages: Some(r.pages) })
+                Ok(Decoded::Raster(RenderedRaster { image: r.image, pages: Some(r.pages) }))
             }
-            Self::Png => super::image_preview::raster(path).map(|image| RenderedRaster { image, pages: None }),
+            Self::Png => super::image_preview::raster(path).map(|image| Decoded::Raster(RenderedRaster { image, pages: None })),
+            Self::Xlsx => super::xlsx_preview::load(path).map(Decoded::Sheet),
         }
     }
-    fn label(self) -> &'static str { match self { Self::Pdf => "PDF", Self::Png => "PNG" } }
+    fn label(self) -> &'static str { match self { Self::Pdf => "PDF", Self::Png => "PNG", Self::Xlsx => "Excel" } }
 }
+enum Decoded { Raster(RenderedRaster), Sheet(super::xlsx_preview::Sheet) }
 struct RenderedRaster { image: image::RgbaImage, pages: Option<u32> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PdfPage { index: u32, count: u32 }
-enum DocumentBody { Text(String), Raster(RasterKind, egui::TextureHandle, Option<PdfPage>) }
+enum DocumentBody { Text(String), Raster(PreviewKind, egui::TextureHandle, Option<PdfPage>), Sheet(super::xlsx_preview::Sheet) }
 #[derive(Clone, Copy)]
 enum RasterDestination { Open { new_tab: bool }, Page { tab: usize, index: u32 } }
 struct Document { path: PathBuf, body: DocumentBody }
 struct PendingRaster {
     path: PathBuf,
-    kind: RasterKind,
+    kind: PreviewKind,
     destination: RasterDestination,
     discarded: bool,
-    result: mpsc::Receiver<Result<RenderedRaster, String>>,
+    result: mpsc::Receiver<Result<Decoded, String>>,
 }
 
 struct NewFolder { parent: PathBuf, name: String, error: Option<String> }
@@ -221,7 +224,7 @@ impl Shell {
                         copy_path_action(ui, &path);
                         if ui.button("View in New Tab").clicked() { self.open_text(active, &path, true); ui.close(); }
                     });
-                } else if let Some(kind) = (entry.kind == Kind::File).then(|| RasterKind::select(&path)).flatten() {
+                } else if let Some(kind) = (entry.kind == Kind::File).then(|| PreviewKind::select(&path)).flatten() {
                     let selected = self.documents.get(active).is_some_and(|d| d.path == path);
                     let row = ui.selectable_label(selected, entry.name).on_hover_text(path.display().to_string());
                     if row.clicked() && !ui.input(|x| x.modifiers.ctrl || x.modifiers.shift) {
@@ -266,10 +269,14 @@ impl Shell {
     pub(super) fn raster(&self, index: usize) -> Option<&egui::TextureHandle> {
         match &self.documents.get(&index)?.body { DocumentBody::Raster(_, texture, _) => Some(texture), _ => None }
     }
+    pub(super) fn sheet(&self, index: usize) -> Option<&super::xlsx_preview::Sheet> {
+        match &self.documents.get(&index)?.body { DocumentBody::Sheet(sheet) => Some(sheet), _ => None }
+    }
     fn kind(&self, index: usize) -> &'static str {
         match self.documents.get(&index).map(|doc| &doc.body) {
             Some(DocumentBody::Raster(kind, _, _)) => kind.label(),
             Some(DocumentBody::Text(_)) => "Text",
+            Some(DocumentBody::Sheet(_)) => "Excel",
             None => TYPES.get(index).copied().unwrap_or("Document"),
         }
     }
@@ -280,7 +287,7 @@ impl Shell {
         if *active != index { self.discard_raster(); }
         *active = index;
     }
-    fn open_raster(&mut self, ctx: &egui::Context, active: &mut usize, path: &Path, kind: RasterKind, new_tab: bool) {
+    fn open_raster(&mut self, ctx: &egui::Context, active: &mut usize, path: &Path, kind: PreviewKind, new_tab: bool) {
         self.preview_error = None;
         if let Some(id) = self.documents.iter().find_map(|(id, d)| (d.path.as_path() == path).then_some(*id)) {
             self.open(active, id, new_tab);
@@ -290,7 +297,7 @@ impl Shell {
     }
     fn pdf_page(&self, tab: usize) -> Option<PdfPage> {
         match &self.documents.get(&tab)?.body {
-            DocumentBody::Raster(RasterKind::Pdf, _, page) => *page,
+            DocumentBody::Raster(PreviewKind::Pdf, _, page) => *page,
             _ => None,
         }
     }
@@ -310,10 +317,10 @@ impl Shell {
         ui.label(format!("Page {} / {}", page.index + 1, page.count));
         if let Some(index) = go {
             let path = self.documents[&tab].path.clone();
-            self.start_raster(ui.ctx(), &path, RasterKind::Pdf, RasterDestination::Page { tab, index });
+            self.start_raster(ui.ctx(), &path, PreviewKind::Pdf, RasterDestination::Page { tab, index });
         }
     }
-    fn start_raster(&mut self, ctx: &egui::Context, path: &Path, kind: RasterKind, destination: RasterDestination) {
+    fn start_raster(&mut self, ctx: &egui::Context, path: &Path, kind: PreviewKind, destination: RasterDestination) {
         // A discarded result does not free the process slot before the worker exits.
         if self.pending_raster.is_some() {
             self.preview_error = Some("One preview is still loading; retry after it finishes.".to_owned());
@@ -356,16 +363,24 @@ impl Shell {
                 self.documents.get(&tab).is_some_and(|doc| doc.path == job.path) => (tab, index),
             RasterDestination::Page { .. } => return,
         };
-        let page = match rendered.pages {
-            Some(count) if job.kind == RasterKind::Pdf && index < count => Some(PdfPage { index, count }),
-            None if job.kind == RasterKind::Png => None,
-            _ => { self.preview_error = Some("Invalid raster page metadata".into()); return; }
+        let body = match rendered {
+            Decoded::Sheet(sheet) if job.kind == PreviewKind::Xlsx &&
+                matches!(job.destination, RasterDestination::Open { .. }) => DocumentBody::Sheet(sheet),
+            Decoded::Raster(rendered) => {
+                let page = match rendered.pages {
+                    Some(count) if job.kind == PreviewKind::Pdf && index < count => Some(PdfPage { index, count }),
+                    None if job.kind == PreviewKind::Png => None,
+                    _ => { self.preview_error = Some("Invalid raster page metadata".into()); return; }
+                };
+                let image = rendered.image;
+                let size = [image.width() as usize, image.height() as usize];
+                let texture = ctx.load_texture(format!("raster-preview-{id}-{index}"),
+                    egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR);
+                DocumentBody::Raster(job.kind, texture, page)
+            }
+            _ => { self.preview_error = Some("Unexpected workbook preview result".into()); return; }
         };
-        let image = rendered.image;
-        let size = [image.width() as usize, image.height() as usize];
-        let texture = ctx.load_texture(format!("raster-preview-{id}-{index}"),
-            egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR);
-        self.documents.insert(id, Document { path: job.path, body: DocumentBody::Raster(job.kind, texture, page) });
+        self.documents.insert(id, Document { path: job.path, body });
         if let RasterDestination::Open { new_tab } = job.destination {
             self.next_document += 1;
             self.open(active, id, new_tab);
@@ -499,6 +514,7 @@ impl Probe {
                                 if self.shell.kind(self.active) == "PDF" { self.shell.pdf_navigation(ui, self.active); }
                                 else { ui.label("Image preview • Read only"); }
                             }
+                            _ if self.shell.sheet(self.active).is_some() => { ui.label("First sheet • Read only"); }
                             _ => { ui.label("UTF-8 text • Read only"); }
                         }
                     }
@@ -574,7 +590,7 @@ impl Probe {
                         self.shell.discard_raster();
                     }
                 }
-                ui.weak("Preview: PDF, PNG, TXT/MD and bundled fixtures");
+                ui.weak("Preview: PDF, PNG, XLSX, TXT/MD and bundled fixtures");
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     self.shell.tree(ui, &current, &mut self.active, &q, 0);
                 });
@@ -609,6 +625,7 @@ impl Probe {
                         ui.label(doc.path.display().to_string());
                         match &doc.body {
                             DocumentBody::Text(body) => { ui.label(format!("Preview   {} bytes", body.len())); }
+                            DocumentBody::Sheet(sheet) => { ui.label(format!("Sheet   {}", sheet.name)); }
                             DocumentBody::Raster(_, texture, page) => {
                                 let [w,h] = texture.size();
                                 ui.label(format!("{w} × {h} px"));
@@ -714,15 +731,15 @@ mod tests {
         let mut active = 0;
         let path = PathBuf::from("chosen.pdf");
         let (tx, result) = mpsc::channel();
-        shell.pending_raster = Some(PendingRaster { path: path.clone(), kind: RasterKind::Pdf, destination: RasterDestination::Open { new_tab: false }, discarded: false, result });
+        shell.pending_raster = Some(PendingRaster { path: path.clone(), kind: PreviewKind::Pdf, destination: RasterDestination::Open { new_tab: false }, discarded: false, result });
         shell.open(&mut active, 1, true);
-        tx.send(Ok(RenderedRaster { image: image::RgbaImage::new(1, 1), pages: Some(3) })).unwrap();
+        tx.send(Ok(Decoded::Raster(RenderedRaster { image: image::RgbaImage::new(1, 1), pages: Some(3) }))).unwrap();
         shell.poll_raster(&ctx, &mut active);
         assert_eq!(active, 1);
         assert_eq!(shell.tabs, vec![0, 1]);
         assert!(shell.documents.is_empty());
         let (tx, result) = mpsc::channel();
-        shell.pending_raster = Some(PendingRaster { path, kind: RasterKind::Pdf, destination: RasterDestination::Open { new_tab: false }, discarded: false, result });
+        shell.pending_raster = Some(PendingRaster { path, kind: PreviewKind::Pdf, destination: RasterDestination::Open { new_tab: false }, discarded: false, result });
         tx.send(Err("render failed".to_owned())).unwrap();
         shell.poll_raster(&ctx, &mut active);
         assert_eq!(active, 1);
@@ -770,11 +787,11 @@ mod tests {
         let inject = |shell: &mut Shell, destination, result_value| {
             let (tx, result) = mpsc::channel();
             shell.pending_raster = Some(PendingRaster {
-                path: path.clone(), kind: RasterKind::Pdf, destination, discarded: false, result,
+                path: path.clone(), kind: PreviewKind::Pdf, destination, discarded: false, result,
             });
             assert!(tx.send(result_value).is_ok());
         };
-        let ok = || Ok(RenderedRaster { image: image::RgbaImage::new(1, 1), pages: Some(2) });
+        let ok = || Ok(Decoded::Raster(RenderedRaster { image: image::RgbaImage::new(1, 1), pages: Some(2) }));
         inject(&mut shell, RasterDestination::Open { new_tab: true }, ok());
         shell.poll_raster(&ctx, &mut active);
         let tab = active;

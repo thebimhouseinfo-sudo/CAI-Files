@@ -120,6 +120,17 @@ jobs:
           if ($p.ExitCode -eq 0) { throw 'Nonexistent page was accepted' }
           if ((Get-FileHash $chosen).Hash -ne $before) { throw 'Selected PDF changed' }
           Write-Host "$portrait / $landscape; nonexistent page rejected; source unchanged"
+      - name: Verify native XLSX opens a real selected workbook
+        shell: pwsh
+        run: |
+          $p=Join-Path $env:RUNNER_TEMP 'engine proof.xlsx'
+          python -c "from openpyxl import Workbook; import sys; w=Workbook(); s=w.active; s.title='Drawing list'; s['A1']='MEP-104'; s['A201']='outside preview'; w.save(sys.argv[1])" $p
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $before=(Get-FileHash $p).Hash
+          $result= & .\bundle\cai-m0-mixed.exe --xlsx-preview-check $p
+          if ($LASTEXITCODE -ne 0 -or $result -ne 'sheet=Drawing list first=MEP-104 rows=1 clipped=true') { throw "Unexpected XLSX preview result: $result" }
+          if ((Get-FileHash $p).Hash -ne $before) { throw 'Workbook changed' }
+          Write-Host $result
       - uses: actions/upload-artifact@v4
         with:
           name: cai-m0-mixed-windows-portable

@@ -50,6 +50,7 @@ mod shell;
 mod theme;
 mod text_preview;
 mod image_preview;
+mod xlsx_preview;
 struct Probe {
     shell: shell::Shell,
     mode: usize,
@@ -158,6 +159,18 @@ impl Probe {
                                     self.shell.activate(&mut self.active, index);
                                 }
                             });
+                        } else if let Some(sheet) = self.shell.sheet(index) {
+                            ui.strong(format!("Sheet: {}", sheet.name));
+                            if sheet.clipped { ui.weak("Partial preview: limited rows, columns or long cell values."); }
+                            egui::ScrollArea::both().show(ui, |ui| {
+                                egui::Grid::new("real-sheet").striped(true).show(ui, |ui| {
+                                    for (line, row) in sheet.rows.iter().enumerate() {
+                                        ui.weak((line + 1).to_string());
+                                        for value in row { ui.add(egui::Label::new(value.as_str()).selectable(true)); }
+                                        ui.end_row();
+                                    }
+                                });
+                            });
                         } else if let Some(body) = self.shell.text(index) {
                             egui::ScrollArea::both().show(ui, |ui| {
                                 ui.add(egui::Label::new(egui::RichText::new(body).monospace()).selectable(true));
@@ -195,6 +208,13 @@ fn run() -> Fallible<()> {
                 println!("PASS: selected PDF page {page} raster={}x{} pages={}", rendered.image.width(), rendered.image.height(), rendered.pages);
                 Ok(())
             }
+        }
+        Some("--xlsx-preview-check") => {
+            let path = args.next().map(PathBuf::from).ok_or("expected XLSX path")?;
+            let sheet = xlsx_preview::load(&path).map_err(std::io::Error::other)?;
+            let first = sheet.rows.first().and_then(|row| row.first()).map(String::as_str).unwrap_or("");
+            println!("sheet={} first={} rows={} clipped={}", sheet.name, first, sheet.rows.len(), sheet.clipped);
+            Ok(())
         }
         Some("--self-test") => check(&base),
         _ => {
