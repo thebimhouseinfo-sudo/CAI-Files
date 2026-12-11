@@ -76,6 +76,7 @@ pub(super) struct Shell {
     properties: bool,
     raster_zoom: HashMap<usize, f32>,
     raster_turns: HashMap<usize, u8>,
+    comparisons: HashMap<usize, Comparison>,
     pub(super) theme: Mode,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,6 +113,29 @@ fn pdf_page_number(value: &str, count: u32) -> Option<u32> {
     if !value.bytes().all(|c| c.is_ascii_digit()) { return None; }
     value.parse::<u32>().ok()?.checked_sub(1).filter(|&index| index < count)
 }
+#[derive(Clone, Copy)]
+pub(super) struct Comparison {
+    pub(super) other: usize,
+    pub(super) opacity: u8,
+    pub(super) swapped: bool,
+    offsets: [egui::Vec2; 2],
+}
+
+impl Comparison {
+    fn new(other: usize) -> Self { Self { other, opacity: 50, swapped: false, offsets: [egui::Vec2::ZERO; 2] } }
+    pub(super) fn layer_order(self) -> [usize; 2] { if self.swapped { [1, 0] } else { [0, 1] } }
+    pub(super) fn screen_offset(self, layer: usize, scale: f32) -> egui::Vec2 { self.offsets[layer] * scale }
+    fn shift_top(&mut self, delta: egui::Vec2, scale: f32) {
+        if scale.is_finite() && scale > 0.0 {
+            let top = self.layer_order()[1];
+            self.offsets[top] += delta / scale;
+        }
+    }
+    fn rotate_alignment(&mut self) {
+        self.offsets = self.offsets.map(|v| egui::vec2(-v.y, v.x));
+    }
+}
+
 enum DocumentBody { Text(String), Raster(PreviewKind, egui::TextureHandle, Option<PdfPage>), Sheet(super::xlsx_preview::Sheet), Ifc(super::IfcView) }
 #[derive(Clone, Copy)]
 enum RasterDestination { Open { new_tab: bool }, Page { tab: usize, index: u32 } }
@@ -151,7 +175,7 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>) -> Self {
         let folder = base.join("fixtures");
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None };
+        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None };
         out.browse(folder);
         out
     }
@@ -496,11 +520,48 @@ impl Shell {
     pub(super) fn raster_quarter_turns(&self, index: usize) -> u8 {
         self.raster_turns.get(&index).copied().unwrap_or(0)
     }
+
+    pub(super) fn comparison(&self, primary: usize) -> Option<Comparison> { self.comparisons.get(&primary).copied() }
+    pub(super) fn pan_comparison_top(&mut self, primary: usize, delta: egui::Vec2, scale: f32) {
+        if let Some(compare) = self.comparisons.get_mut(&primary) { compare.shift_top(delta, scale); }
+    }
+    fn drop_comparisons(&mut self, tab: usize) {
+        self.comparisons.retain(|&primary, compare| primary != tab && compare.other != tab);
+    }
+    fn compare_controls(&mut self, ui: &mut egui::Ui, primary: usize) {
+        let current = self.comparison(primary).map(|compare| compare.other);
+        let candidates: Vec<usize> = self.tabs.iter().copied()
+            .filter(|&tab| tab != primary && (tab == 0 || self.raster(tab).is_some())).collect();
+        let mut selected = current;
+        egui::ComboBox::from_id_salt(("compare", primary)).selected_text(match current {
+            Some(other) => format!("Compare: {}", self.title(other)),
+            None => "Compare…".to_owned(),
+        }).show_ui(ui, |ui| {
+            ui.selectable_value(&mut selected, None, "Off");
+            if candidates.is_empty() { ui.weak("Open another PDF or PNG in a new tab first."); }
+            for tab in candidates {
+                let row = ui.selectable_value(&mut selected, Some(tab), self.title(tab));
+                if let Some(doc) = self.documents.get(&tab) { row.on_hover_text(doc.path.display().to_string()); }
+            }
+        });
+        if selected != current {
+            if let Some(other) = selected { self.comparisons.insert(primary, Comparison::new(other)); }
+            else { self.comparisons.remove(&primary); }
+        }
+        if let Some(compare) = self.comparisons.get_mut(&primary) {
+            ui.add(egui::Slider::new(&mut compare.opacity, 0..=100).suffix("%").text("Top opacity"));
+            if ui.button("Swap layers").clicked() { compare.swapped = !compare.swapped; }
+            if ui.button("Reset alignment").clicked() { compare.offsets = [egui::Vec2::ZERO; 2]; }
+            ui.weak("Drag the top layer; bottom stays fixed.");
+        }
+    }
+
     fn zoom_controls(&mut self, ui: &mut egui::Ui, index: usize) {
         if ui.button("Rotate 90°").on_hover_text("Rotate view clockwise (original file unchanged)").clicked() {
             let next = (self.raster_quarter_turns(index) + 1) % 4;
             if next == 0 { self.raster_turns.remove(&index); }
             else { self.raster_turns.insert(index, next); }
+            if let Some(compare) = self.comparisons.get_mut(&index) { compare.rotate_alignment(); }
         }
         if ui.button("Fit").clicked() { self.change_zoom(index, None); }
         if ui.button("Zoom +").clicked() { self.change_zoom(index, Some(1.2)); }
@@ -516,6 +577,7 @@ impl Shell {
                 self.documents.remove(active);
                 self.raster_zoom.remove(active);
                 self.raster_turns.remove(active);
+                self.drop_comparisons(*active);
             }
         }
         *active = index;
@@ -528,6 +590,7 @@ impl Shell {
             self.documents.remove(&index);
             self.raster_zoom.remove(&index);
             self.raster_turns.remove(&index);
+            self.drop_comparisons(index);
             if *active == index {
                 *active = self.tabs.get(pos.saturating_sub(1)).copied().unwrap_or(0);
             }
@@ -605,6 +668,7 @@ impl Probe {
                             0 => {
                                 self.shell.zoom_controls(ui, self.active);
                                 ui.label("Page 1 / 1");
+                                self.shell.compare_controls(ui, self.active);
                             }
                             1 => { ui.label("Equipment sheet • Read only"); }
                             2 => {
@@ -623,6 +687,7 @@ impl Probe {
                                 self.shell.zoom_controls(ui, self.active);
                                 if self.shell.kind(self.active) == "PDF" { self.shell.pdf_navigation(ui, self.active); }
                                 else { ui.label("Image preview • Read only"); }
+                                self.shell.compare_controls(ui, self.active);
                             }
                             _ if self.shell.sheet(self.active).is_some() => { ui.label("First sheet • Read only"); }
                             _ => { ui.label("UTF-8 text • Read only"); }
@@ -820,6 +885,33 @@ impl Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compare_swap_preserves_opacity_and_pan_and_closing_either_tab_unlinks_it() {
+        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None);
+        shell.tabs = vec![0, 8, 10];
+        let mut active = 0;
+        shell.comparisons.insert(0, Comparison::new(8));
+        shell.comparisons.insert(10, Comparison::new(0));
+        shell.pan_comparison_top(0, egui::vec2(12.0, -4.0), 2.0);
+        let state = shell.comparisons.get_mut(&0).unwrap();
+        state.opacity = 32;
+        assert_eq!(state.layer_order(), [0, 1]);
+        state.swapped = true;
+        assert_eq!(state.layer_order(), [1, 0]);
+        assert_eq!(state.screen_offset(0, 2.0), egui::Vec2::ZERO);
+        assert_eq!(state.screen_offset(1, 2.0), egui::vec2(12.0, -4.0));
+        assert_eq!(state.screen_offset(1, 4.0), egui::vec2(24.0, -8.0));
+        assert_eq!(state.opacity, 32);
+        state.shift_top(egui::vec2(8.0, 4.0), 4.0);
+        assert_eq!(state.screen_offset(0, 4.0), egui::vec2(8.0, 4.0));
+        assert_eq!(state.screen_offset(1, 4.0), egui::vec2(24.0, -8.0));
+        shell.close(&mut active, 8);
+        assert!(shell.comparison(0).is_none());
+        assert!(shell.comparison(10).is_some());
+        shell.close(&mut active, 10);
+        assert!(shell.comparison(10).is_none());
+    }
 
     #[test]
     fn pdf_page_number_accepts_one_based_bounds_without_clamping() {

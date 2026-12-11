@@ -101,21 +101,25 @@ fn raster_uv(turns: u8) -> [[f32; 2]; 4] {
     std::array::from_fn(|corner| corners[(corner + 4 - usize::from(turns % 4)) % 4])
 }
 
+fn paint_raster(painter: &egui::Painter, texture: egui::TextureId, rect: egui::Rect, turns: u8, opacity: u8) {
+    if opacity == 0 || !painter.clip_rect().intersects(rect) { return; }
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let positions = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+    let color = egui::Color32::from_rgba_unmultiplied(255, 255, 255, opacity);
+    mesh.vertices.extend(positions.into_iter().zip(raster_uv(turns)).map(|(pos, uv)| egui::epaint::Vertex {
+        pos, uv: egui::pos2(uv[0], uv[1]), color,
+    }));
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 fn show_raster(ui: &mut egui::Ui, texture: egui::TextureId, native: egui::Vec2, zoom: f32, turns: u8) -> bool {
     let extent = raster_extent(native, turns);
     let available = ui.available_size().max(egui::vec2(1.0, 1.0));
     let scale = (available.x / extent.x).min(available.y / extent.y).min(1.0) * zoom;
     egui::ScrollArea::both().show(ui, |ui| {
         let (rect, response) = ui.allocate_exact_size(extent * scale, egui::Sense::click());
-        if ui.is_rect_visible(rect) {
-            let mut mesh = egui::Mesh::with_texture(texture);
-            let positions = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
-            mesh.vertices.extend(positions.into_iter().zip(raster_uv(turns)).map(|(pos, uv)| egui::epaint::Vertex {
-                pos, uv: egui::pos2(uv[0], uv[1]), color: egui::Color32::WHITE,
-            }));
-            mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-            ui.painter().add(egui::Shape::mesh(mesh));
-        }
+        paint_raster(ui.painter(), texture, rect, turns, 255);
         response.clicked()
     }).inner
 }
@@ -178,6 +182,42 @@ impl Probe {
             })),
         });
     }
+    fn raster_descriptor(&self, index: usize) -> Option<(egui::TextureId, egui::Vec2)> {
+        let texture = if index == 0 { &self.pdf } else { self.shell.raster(index)? };
+        Some((texture.id(), texture.resolution_vec2()))
+    }
+
+    fn raster_pane(&mut self, ui: &mut egui::Ui, index: usize) {
+        let Some(primary) = self.raster_descriptor(index) else { return; };
+        let turns = self.shell.raster_quarter_turns(index);
+        let zoom = self.shell.raster_zoom(index);
+        if let Some(compare) = self.shell.comparison(index) {
+            if let Some(other) = self.raster_descriptor(compare.other) {
+                let available = ui.available_size().max(egui::vec2(1.0, 1.0));
+                let (viewport, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
+                 let layers = [primary, other];
+                let extent = layers.map(|(_, size)| raster_extent(size, turns));
+                let union = extent[0].max(extent[1]);
+                let scale = (viewport.width() / union.x).min(viewport.height() / union.y).min(1.0) * zoom;
+                let mut compare = compare;
+                if response.dragged_by(egui::PointerButton::Primary) {
+                    self.shell.pan_comparison_top(index, response.drag_delta(), scale);
+                    if let Some(updated) = self.shell.comparison(index) { compare = updated; }
+                }
+                let origin = viewport.center() - union * (scale * 0.5);
+                let painter = ui.painter().with_clip_rect(viewport);
+                let top_alpha = ((u16::from(compare.opacity) * 255 + 50) / 100) as u8;
+                for (i, layer) in compare.layer_order().into_iter().enumerate() {
+                    let rect = egui::Rect::from_min_size(origin + compare.screen_offset(layer, scale), extent[layer] * scale);
+                    paint_raster(&painter, layers[layer].0, rect, turns, if i == 0 { 255 } else { top_alpha });
+                }
+                if response.clicked() { self.shell.activate(&mut self.active, index); }
+                return;
+            }
+        }
+        if show_raster(ui, primary.0, primary.1, zoom, turns) { self.shell.activate(&mut self.active, index); }
+    }
+
     fn pane(&mut self, ui: &mut egui::Ui, index: usize, size: egui::Vec2) {
         let title = self.shell.title(index);
         ui.push_id(index, |ui| {
@@ -190,11 +230,7 @@ impl Probe {
                     ui.separator();
                 }
                 match index {
-                    0 => {
-                        if show_raster(ui, self.pdf.id(), self.pdf.resolution_vec2(), self.shell.raster_zoom(index), self.shell.raster_quarter_turns(index)) {
-                            self.shell.activate(&mut self.active, index);
-                        }
-                    }
+                    0 => self.raster_pane(ui, index),
                     1 => {
                         egui::ScrollArea::both().show(ui, |ui| {
                             egui::Grid::new("sheet").striped(true).show(ui, |ui| {
@@ -208,10 +244,8 @@ impl Probe {
                     2 => self.model_pane(ui, index),
                     _ if self.shell.ifc(index).is_some() => self.model_pane(ui, index),
                     _ => {
-                        if let Some(texture) = self.shell.raster(index) {
-                            if show_raster(ui, texture.id(), texture.resolution_vec2(), self.shell.raster_zoom(index), self.shell.raster_quarter_turns(index)) {
-                                self.shell.activate(&mut self.active, index);
-                            }
+                        if self.shell.raster(index).is_some() {
+                            self.raster_pane(ui, index);
                         } else if let Some(sheet) = self.shell.sheet(index) {
                             ui.strong(format!("Sheet: {}", sheet.name));
                             if sheet.clipped { ui.weak("Partial preview: limited rows, columns or long cell values."); }

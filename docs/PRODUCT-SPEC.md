@@ -186,3 +186,12 @@ Disposable real filesystem fixtures (Unicode, long path, symlink/junction, colli
 ## Delivery and further research
 See [Plan](PLAN.md) and [Milestones](MILESTONES.md) for workstreams, dependencies and exit gates.
 Research missing capabilities needed to satisfy the outcome Criteria and propose necessary additions to the minimum requirements with evidence; do not add unrelated features.
+
+## PDF and image Compare (Windows package 1)
+
+Open a second supported PDF/PNG in a new tab, then select it in the primary document's **Compare** control. The current rendered page of each PDF is used; switches of page are explicit. File names/paths in the selector identify candidates. Compare does not change or export either source.
+
+- Draw both on one canvas at a common zoom with no forced stretch, starting at a common top-left origin. This is visual alignment of rendered content, not measurement calibration across different source resolutions.
+- Drag only moves the upper layer; the lower layer remains fixed. Store the offset in unzoomed canvas units. Zoom and Fit change the common scale, not the relative registration.
+- Top opacity ranges from 0% (only bottom) to 100% (normal drawing of the top layer on the bottom, honoring native transparent pixels). Swap changes z-order and the draggable layer, not either layer's registration. Reset alignment clears offsets explicitly. When either compared tab closes or is replaced, end the comparison.
+- Desktop acceptance: use asymmetric PDF/image fixtures with shared landmarks. Align the top by dragging; confirm a fixed bottom landmark during drag, then zoom in/out and check the overlay still aligns. Test both opacity endpoints, swap without motion, drag the new top, reset alignment, and confirm source hashes remain identical. Mixed PDF/PNG must work. No pixel-difference or automatic registration is implied.
