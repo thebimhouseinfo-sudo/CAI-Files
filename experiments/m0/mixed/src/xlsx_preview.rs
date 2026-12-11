@@ -48,7 +48,7 @@ pub(super) fn load(path: &Path) -> Result<Sheet, String> {
             rows.resize_with(rows.len().max(r+1), Vec::new);
             let row = &mut rows[r];
             row.resize_with(row.len().max(c+1), String::new);
-            let value = cell.get_value().to_string();
+            let value = calamine::Data::from((*cell.get_value()).clone()).to_string();
             let mut chars = value.chars();
             let visible = chars.by_ref().take(MAX_CELL_CHARS).collect::<String>();
             if chars.next().is_some() { clipped = true; }
