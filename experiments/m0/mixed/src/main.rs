@@ -44,6 +44,35 @@ fn pan_delta(motion: egui::Vec2, height: f32, distance: f32, yaw: f32, pitch: f3
     std::array::from_fn(|axis| scale * (-motion.x * right[axis] + motion.y * up[axis]))
 }
 
+#[derive(Clone, Copy)]
+struct CameraPose { target: [f32; 3], distance: f32, yaw: f32, pitch: f32, fit: f32, center: [f32; 3] }
+impl CameraPose {
+    fn new(center: [f32; 3], distance: f32) -> Self {
+        Self { target: center, center, distance, fit: distance, yaw: 0.6, pitch: 0.45 }
+    }
+    fn reset(&mut self) { *self = Self::new(self.center, self.fit); }
+}
+struct IfcView {
+    scene: Arc<egui::mutex::Mutex<Scene>>,
+    pose: CameraPose,
+    parts: std::collections::BTreeMap<u32, Vec<usize>>,
+    globals: std::collections::BTreeMap<u32, String>,
+    visible: Vec<bool>,
+    triangles: usize,
+}
+impl IfcView {
+    fn new(context: &td::Context, model: ifc_scene::IfcScene) -> Fallible<Self> {
+        let gpu = td::Model::<td::ColorMaterial>::new(context, &model.model)?;
+        let count = model.model.geometries.len();
+        Ok(Self {
+            scene: Arc::new(egui::mutex::Mutex::new(Scene { context: context.clone(), model: gpu })),
+            pose: CameraPose::new(model.center, model.radius * 3.5),
+            parts: model.parts_by_entity, globals: model.globals,
+            visible: vec![true; count], triangles: model.triangles,
+        })
+    }
+}
+
 struct Scene { context: td::Context, model: td::Model<td::ColorMaterial> }
 mod folder_tree;
 mod shell;
@@ -59,11 +88,9 @@ struct Probe {
     rows: Vec<Vec<String>>,
     pdf: egui::TextureHandle,
     scene: Arc<egui::mutex::Mutex<Scene>>,
-    yaw: f32,
-    pitch: f32,
-    distance: f32,
+    fixture_camera: CameraPose,
     visible: [bool; 2],
-    target: [f32; 3],
+    gpu: td::Context,
 }
 impl Probe {
     fn new(cc: &eframe::CreationContext<'_>, base: &Path) -> Fallible<Self> {
@@ -77,7 +104,51 @@ impl Probe {
         let cpu = cpu_model(base)?;
         let context = td::Context::from_gl_context(cc.gl.as_ref().ok_or("glow context unavailable")?.clone())?;
         let model = td::Model::<td::ColorMaterial>::new(&context, &cpu)?;
-        Ok(Self { shell: shell::Shell::new(base, theme, favorites), mode: 0, active: 0, rows, pdf, scene: Arc::new(egui::mutex::Mutex::new(Scene { context, model })), yaw: 0.6, pitch: 0.45, distance: 8.0, visible: [true; 2], target: [0.0; 3] })
+        Ok(Self { shell: shell::Shell::new(base, theme, favorites), mode: 0, active: 0, rows, pdf, scene: Arc::new(egui::mutex::Mutex::new(Scene { context: context.clone(), model })),
+            fixture_camera: CameraPose::new([0.0; 3], 8.0), visible: [true; 2], gpu: context })
+    }
+    fn model_pane(&mut self, ui: &mut egui::Ui, index: usize) {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::click_and_drag());
+        if response.clicked() || response.dragged() { self.shell.activate(&mut self.active, index); }
+        let (pose, scene, visible) = if index == 2 {
+            (&mut self.fixture_camera, Arc::clone(&self.scene), self.visible.to_vec())
+        } else if let Some(view) = self.shell.ifc_mut(index) {
+            (&mut view.pose, Arc::clone(&view.scene), view.visible.clone())
+        } else { return; };
+        if response.dragged_by(egui::PointerButton::Secondary) {
+            let delta = pan_delta(response.drag_motion(), rect.height(), pose.distance, pose.yaw, pose.pitch);
+            for (target, movement) in pose.target.iter_mut().zip(delta) { *target += movement; }
+            ui.ctx().request_repaint();
+        } else if response.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift) {
+            let d = response.drag_motion();
+            pose.yaw += d.x * 0.008;
+            pose.pitch = (pose.pitch + d.y * 0.008).clamp(-1.4, 1.4);
+        }
+        if response.hovered() {
+            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            pose.distance = (pose.distance * (-wheel * 0.003).exp()).clamp(pose.fit * 0.25, pose.fit * 5.0);
+        }
+        let (yaw, pitch, distance, origin, fit) = (pose.yaw, pose.pitch, pose.distance, pose.target, pose.fit);
+        let workspace = self.shell.theme.palette().workspace;
+        ui.painter().add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |info, _| {
+                let v = info.viewport_in_pixels();
+                let clip = info.viewport.intersect(info.clip_rect);
+                let c = egui::epaint::ViewportInPixels::from_points(&clip, info.pixels_per_point, info.screen_size_px);
+                if v.width_px <= 0 || v.height_px <= 0 || c.width_px <= 0 || c.height_px <= 0 { return; }
+                let scene = scene.lock();
+                let viewport = td::Viewport { x: v.left_px, y: v.from_bottom_px, width: v.width_px as u32, height: v.height_px as u32 };
+                let scissor = td::ScissorBox { x: c.left_px, y: c.from_bottom_px, width: c.width_px as u32, height: c.height_px as u32 };
+                let center = td::vec3(origin[0],origin[1],origin[2]);
+                let eye = center + td::vec3(distance * pitch.cos() * yaw.sin(), distance * pitch.sin(), distance * pitch.cos() * yaw.cos());
+                let camera = td::Camera::new_perspective(viewport, eye, center, td::vec3(0.0, 1.0, 0.0), td::degrees(45.0), fit * 0.001, fit * 100.0);
+                let target = td::RenderTarget::screen(&scene.context, info.screen_size_px[0], info.screen_size_px[1]);
+                target.clear_partially(scissor, td::ClearState::color_and_depth(f32::from(workspace.r())/255.0, f32::from(workspace.g())/255.0, f32::from(workspace.b())/255.0, 1.0, 1.0));
+                let objects = scene.model.iter().enumerate().filter(|(i, _)| visible.get(*i).copied().unwrap_or(true)).map(|(_, m)| m as &dyn td::Object);
+                target.render_partially(scissor, &camera, objects, &[]);
+            })),
+        });
     }
     fn pane(&mut self, ui: &mut egui::Ui, index: usize, size: egui::Vec2) {
         let title = self.shell.title(index);
@@ -109,45 +180,8 @@ impl Probe {
                             });
                         });
                     }
-                    2 => {
-                        let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::click_and_drag());
-                        if response.clicked() || response.dragged() { self.shell.activate(&mut self.active, index); }
-                        if response.dragged_by(egui::PointerButton::Secondary) {
-                            let delta = pan_delta(response.drag_motion(), rect.height(), self.distance, self.yaw, self.pitch);
-                            for (target, movement) in self.target.iter_mut().zip(delta) { *target += movement; }
-                            ui.ctx().request_repaint();
-                        } else if response.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift) {
-                            let d = response.drag_motion();
-                            self.yaw += d.x * 0.008;
-                            self.pitch = (self.pitch + d.y * 0.008).clamp(-1.4, 1.4);
-                        }
-                        if response.hovered() {
-                            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-                            self.distance = (self.distance * (-wheel * 0.003).exp()).clamp(2.0, 30.0);
-                        }
-                        let (yaw, pitch, distance, visible, origin) = (self.yaw, self.pitch, self.distance, self.visible, self.target);
-                        let scene = Arc::clone(&self.scene);
-                        let workspace = self.shell.theme.palette().workspace;
-                        ui.painter().add(egui::PaintCallback {
-                            rect,
-                            callback: Arc::new(egui_glow::CallbackFn::new(move |info, _| {
-                                let v = info.viewport_in_pixels();
-                                let clip = info.viewport.intersect(info.clip_rect);
-                                let c = egui::epaint::ViewportInPixels::from_points(&clip, info.pixels_per_point, info.screen_size_px);
-                                if v.width_px <= 0 || v.height_px <= 0 || c.width_px <= 0 || c.height_px <= 0 { return; }
-                                let scene = scene.lock();
-                                let viewport = td::Viewport { x: v.left_px, y: v.from_bottom_px, width: v.width_px as u32, height: v.height_px as u32 };
-                                let scissor = td::ScissorBox { x: c.left_px, y: c.from_bottom_px, width: c.width_px as u32, height: c.height_px as u32 };
-                                let center = td::vec3(origin[0],origin[1],origin[2]);
-                                let eye = center + td::vec3(distance * pitch.cos() * yaw.sin(), distance * pitch.sin(), distance * pitch.cos() * yaw.cos());
-                                let camera = td::Camera::new_perspective(viewport, eye, center, td::vec3(0.0, 1.0, 0.0), td::degrees(45.0), 0.1, 100.0);
-                                let target = td::RenderTarget::screen(&scene.context, info.screen_size_px[0], info.screen_size_px[1]);
-                                target.clear_partially(scissor, td::ClearState::color_and_depth(f32::from(workspace.r())/255.0, f32::from(workspace.g())/255.0, f32::from(workspace.b())/255.0, 1.0, 1.0));
-                                let objects = scene.model.iter().enumerate().filter(|(i, _)| visible.get(*i).copied().unwrap_or(true)).map(|(_, m)| m as &dyn td::Object);
-                                target.render_partially(scissor, &camera, objects, &[]);
-                            })),
-                        });
-                    }
+                    2 => self.model_pane(ui, index),
+                    _ if self.shell.ifc(index).is_some() => self.model_pane(ui, index),
                     _ => {
                         if let Some(texture) = self.shell.raster(index) {
                             let native = texture.resolution_vec2();

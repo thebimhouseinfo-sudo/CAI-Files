@@ -78,12 +78,15 @@ pub(super) struct Shell {
     pub(super) theme: Mode,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PreviewKind { Pdf, Png, Xlsx }
+enum PreviewKind { Pdf, Png, Xlsx, Ifc }
 impl PreviewKind {
     fn select(path: &Path) -> Option<Self> {
         if super::pdf_worker::accepts(path) { Some(Self::Pdf) }
         else if super::image_preview::accepts(path) { Some(Self::Png) }
-        else if super::xlsx_preview::accepts(path) { Some(Self::Xlsx) } else { None }
+        else if super::xlsx_preview::accepts(path) { Some(Self::Xlsx) }
+        else if path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("ifc")) {
+            Some(Self::Ifc)
+        } else { None }
     }
     fn render(self, path: &Path, page: u32) -> Result<Decoded, String> {
         match self {
@@ -93,15 +96,16 @@ impl PreviewKind {
             }
             Self::Png => super::image_preview::raster(path).map(|image| Decoded::Raster(RenderedRaster { image, pages: None })),
             Self::Xlsx => super::xlsx_preview::load(path).map(Decoded::Sheet),
+            Self::Ifc => super::ifc_scene::load(path).map(Decoded::Ifc).map_err(|err| err.to_string()),
         }
     }
-    fn label(self) -> &'static str { match self { Self::Pdf => "PDF", Self::Png => "PNG", Self::Xlsx => "Excel" } }
+    fn label(self) -> &'static str { match self { Self::Pdf => "PDF", Self::Png => "PNG", Self::Xlsx => "Excel", Self::Ifc => "IFC" } }
 }
-enum Decoded { Raster(RenderedRaster), Sheet(super::xlsx_preview::Sheet) }
+enum Decoded { Raster(RenderedRaster), Sheet(super::xlsx_preview::Sheet), Ifc(super::ifc_scene::IfcScene) }
 struct RenderedRaster { image: image::RgbaImage, pages: Option<u32> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PdfPage { index: u32, count: u32 }
-enum DocumentBody { Text(String), Raster(PreviewKind, egui::TextureHandle, Option<PdfPage>), Sheet(super::xlsx_preview::Sheet) }
+enum DocumentBody { Text(String), Raster(PreviewKind, egui::TextureHandle, Option<PdfPage>), Sheet(super::xlsx_preview::Sheet), Ifc(super::IfcView) }
 #[derive(Clone, Copy)]
 enum RasterDestination { Open { new_tab: bool }, Page { tab: usize, index: u32 } }
 struct Document { path: PathBuf, body: DocumentBody }
@@ -310,11 +314,18 @@ impl Shell {
     pub(super) fn sheet(&self, index: usize) -> Option<&super::xlsx_preview::Sheet> {
         match &self.documents.get(&index)?.body { DocumentBody::Sheet(sheet) => Some(sheet), _ => None }
     }
+    pub(super) fn ifc(&self, index: usize) -> Option<&super::IfcView> {
+        match &self.documents.get(&index)?.body { DocumentBody::Ifc(view) => Some(view), _ => None }
+    }
+    pub(super) fn ifc_mut(&mut self, index: usize) -> Option<&mut super::IfcView> {
+        match &mut self.documents.get_mut(&index)?.body { DocumentBody::Ifc(view) => Some(view), _ => None }
+    }
     fn kind(&self, index: usize) -> &'static str {
         match self.documents.get(&index).map(|doc| &doc.body) {
             Some(DocumentBody::Raster(kind, _, _)) => kind.label(),
             Some(DocumentBody::Text(_)) => "Text",
             Some(DocumentBody::Sheet(_)) => "Excel",
+            Some(DocumentBody::Ifc(_)) => "IFC",
             None => TYPES.get(index).copied().unwrap_or("Document"),
         }
     }
@@ -377,7 +388,7 @@ impl Shell {
             Err(err) => self.preview_error = Some(format!("Cannot start preview: {err}")),
         }
     }
-    fn poll_raster(&mut self, ctx: &egui::Context, active: &mut usize) {
+    fn poll_raster(&mut self, ctx: &egui::Context, active: &mut usize, gpu: Option<&super::td::Context>) {
         let Some(job) = self.pending_raster.as_ref() else { return; };
         let result = match job.result.try_recv() {
             Ok(result) => result,
@@ -404,6 +415,14 @@ impl Shell {
         let body = match rendered {
             Decoded::Sheet(sheet) if job.kind == PreviewKind::Xlsx &&
                 matches!(job.destination, RasterDestination::Open { .. }) => DocumentBody::Sheet(sheet),
+            Decoded::Ifc(scene) if job.kind == PreviewKind::Ifc &&
+                matches!(job.destination, RasterDestination::Open { .. }) => {
+                    let Some(gpu) = gpu else { self.preview_error = Some("No viewport available for IFC".into()); return; };
+                    match super::IfcView::new(gpu, scene) {
+                        Ok(view) => DocumentBody::Ifc(view),
+                        Err(err) => { self.preview_error = Some(format!("Cannot create IFC viewport: {err}")); return; }
+                    }
+                }
             Decoded::Raster(rendered) => {
                 let page = match rendered.pages {
                     Some(count) if job.kind == PreviewKind::Pdf && index < count => Some(PdfPage { index, count }),
@@ -416,7 +435,7 @@ impl Shell {
                     egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR);
                 DocumentBody::Raster(job.kind, texture, page)
             }
-            _ => { self.preview_error = Some("Unexpected workbook preview result".into()); return; }
+            _ => { self.preview_error = Some("Unexpected preview format".into()); return; }
         };
         self.documents.insert(id, Document { path: job.path, body });
         if let RasterDestination::Open { new_tab } = job.destination {
@@ -471,7 +490,7 @@ impl Shell {
 }
 impl Probe {
     pub(super) fn shell_frame(&mut self, ui: &mut egui::Ui) {
-        self.shell.poll_raster(ui.ctx(), &mut self.active);
+        self.shell.poll_raster(ui.ctx(), &mut self.active, Some(&self.gpu));
         let p = self.shell.theme.palette();
         if ui.input(|i| i.key_pressed(egui::Key::F11)) { self.shell.full = !self.shell.full; }
         if self.shell.full {
@@ -543,8 +562,15 @@ impl Probe {
                             }
                             1 => { ui.label("Equipment sheet • Read only"); }
                             2 => {
-                                if ui.button("Fit").clicked() { self.distance = 8.0; self.yaw = 0.6; self.pitch = 0.45; self.target = [0.0; 3]; }
+                                if ui.button("Fit").clicked() { self.fixture_camera.reset(); }
                                 if ui.button("Show All").clicked() { self.visible = [true; 2]; }
+                                ui.weak("Shift+left: orbit   |   Right drag: pan   |   Wheel: zoom");
+                            }
+                            _ if self.shell.ifc(self.active).is_some() => {
+                                if let Some(view) = self.shell.ifc_mut(self.active) {
+                                    if ui.button("Fit").clicked() { view.pose.reset(); }
+                                    if ui.button("Show All").clicked() { view.visible.fill(true); }
+                                }
                                 ui.weak("Shift+left: orbit   |   Right drag: pan   |   Wheel: zoom");
                             }
                             _ if self.shell.raster(self.active).is_some() => {
@@ -628,7 +654,7 @@ impl Probe {
                         self.shell.discard_raster();
                     }
                 }
-                ui.weak("Preview: PDF, PNG, XLSX, TXT/MD and bundled fixtures");
+                ui.weak("Preview: PDF, PNG, XLSX, IFC, TXT/MD and bundled fixtures");
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     self.shell.tree(ui, &current, &mut self.active, &q, 0);
                 });
@@ -636,24 +662,38 @@ impl Probe {
         }
         if self.shell.inspector {
             egui::Panel::right("inspector").default_size(260.0).size_range(150.0..=380.0).frame(frame(p.panel)).show(ui, |ui| {
-                let object_tree = !self.shell.tabs.is_empty() && self.active == 2 && !self.shell.properties;
+                let is_model = !self.shell.tabs.is_empty() && (self.active == 2 || self.shell.ifc(self.active).is_some());
+                let object_tree = is_model && !self.shell.properties;
                 ui.horizontal(|ui| {
                     ui.strong(if object_tree {"OBJECT TREE"} else {"PROPERTIES"});
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if icon_button(ui, Glyph::Close, "Hide panel", false, egui::vec2(17.0, 19.0), p.selected, p.tab_indicator).clicked() { self.shell.inspector = false; } });
                 });
                 ui.separator();
                 if self.shell.tabs.is_empty() { ui.weak("No document selected"); return; }
-                if self.active == 2 {
+                if is_model {
                     ui.horizontal(|ui| {
                         if ui.selectable_label(!self.shell.properties, "Object Tree").clicked() { self.shell.properties = false; }
                         if ui.selectable_label(self.shell.properties, "Properties").clicked() { self.shell.properties = true; }
                     });
                 }
                 if object_tree {
-                    if ui.button("Show All").clicked() { self.visible = [true; 2]; }
-                    egui::CollapsingHeader::new("GLB nodes (fixture)").default_open(true).show(ui, |ui| {
-                        for (i, name) in ["AHU", "FCU"].iter().enumerate() { ui.checkbox(&mut self.visible[i], *name); }
-                    });
+                    if let Some(view) = self.shell.ifc_mut(self.active) {
+                        if ui.button("Show All").clicked() { view.visible.fill(true); }
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for (id, parts) in &view.parts {
+                                let mut shown = parts.iter().all(|&part| view.visible[part]);
+                                let label = format!("#{id}");
+                                let row = ui.checkbox(&mut shown, label);
+                                if row.changed() { for &part in parts { view.visible[part] = shown; } }
+                                if let Some(global) = view.globals.get(id) { row.on_hover_text(global); }
+                            }
+                        });
+                    } else {
+                        if ui.button("Show All").clicked() { self.visible = [true; 2]; }
+                        egui::CollapsingHeader::new("GLB nodes (fixture)").default_open(true).show(ui, |ui| {
+                            for (i, name) in ["AHU", "FCU"].iter().enumerate() { ui.checkbox(&mut self.visible[i], *name); }
+                        });
+                    }
                 } else {
                     ui.label(RichText::new(self.shell.title(self.active)).strong());
                     ui.weak("FILE INFORMATION");
@@ -664,6 +704,10 @@ impl Probe {
                         match &doc.body {
                             DocumentBody::Text(body) => { ui.label(format!("Preview   {} bytes", body.len())); }
                             DocumentBody::Sheet(sheet) => { ui.label(format!("Sheet   {}", sheet.name)); }
+                            DocumentBody::Ifc(view) => {
+                                ui.label(format!("Entities   {}", view.parts.len()));
+                                ui.label(format!("Triangles   {}", view.triangles));
+                            }
                             DocumentBody::Raster(_, texture, page) => {
                                 let [w,h] = texture.size();
                                 ui.label(format!("{w} × {h} px"));
@@ -772,14 +816,14 @@ mod tests {
         shell.pending_raster = Some(PendingRaster { path: path.clone(), kind: PreviewKind::Pdf, destination: RasterDestination::Open { new_tab: false }, discarded: false, result });
         shell.open(&mut active, 1, true);
         tx.send(Ok(Decoded::Raster(RenderedRaster { image: image::RgbaImage::new(1, 1), pages: Some(3) }))).unwrap();
-        shell.poll_raster(&ctx, &mut active);
+        shell.poll_raster(&ctx, &mut active, None);
         assert_eq!(active, 1);
         assert_eq!(shell.tabs, vec![0, 1]);
         assert!(shell.documents.is_empty());
         let (tx, result) = mpsc::channel();
         shell.pending_raster = Some(PendingRaster { path, kind: PreviewKind::Pdf, destination: RasterDestination::Open { new_tab: false }, discarded: false, result });
         tx.send(Err("render failed".to_owned())).unwrap();
-        shell.poll_raster(&ctx, &mut active);
+        shell.poll_raster(&ctx, &mut active, None);
         assert_eq!(active, 1);
         assert_eq!(shell.tabs, vec![0, 1]);
         assert!(shell.preview_error.as_deref().unwrap().contains("render failed"));
@@ -831,19 +875,19 @@ mod tests {
         };
         let ok = || Ok(Decoded::Raster(RenderedRaster { image: image::RgbaImage::new(1, 1), pages: Some(2) }));
         inject(&mut shell, RasterDestination::Open { new_tab: true }, ok());
-        shell.poll_raster(&ctx, &mut active);
+        shell.poll_raster(&ctx, &mut active, None);
         let tab = active;
         assert_eq!(shell.pdf_page(tab), Some(PdfPage { index: 0, count: 2 }));
         assert_eq!(shell.next_pdf_request(tab, -1), None);
         assert_eq!(shell.next_pdf_request(tab, 1), Some(1));
         shell.change_zoom(tab, Some(2.0));
         inject(&mut shell, RasterDestination::Page { tab, index: 1 }, ok());
-        shell.poll_raster(&ctx, &mut active);
+        shell.poll_raster(&ctx, &mut active, None);
         assert_eq!(shell.pdf_page(tab), Some(PdfPage { index: 1, count: 2 }));
         assert_eq!(shell.next_pdf_request(tab, 1), None);
         assert_eq!(shell.raster_zoom(tab), 2.0);
         inject(&mut shell, RasterDestination::Page { tab, index: 0 }, Err("read error".into()));
-        shell.poll_raster(&ctx, &mut active);
+        shell.poll_raster(&ctx, &mut active, None);
         assert_eq!(shell.pdf_page(tab).unwrap().index, 1);
         assert_eq!(shell.tabs, vec![0, tab]);
         assert_eq!(active, tab);
