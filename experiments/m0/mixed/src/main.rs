@@ -92,6 +92,34 @@ struct Probe {
     visible: [bool; 2],
     gpu: td::Context,
 }
+fn raster_extent(native: egui::Vec2, turns: u8) -> egui::Vec2 {
+    if turns % 2 == 0 { native } else { egui::vec2(native.y, native.x) }
+}
+
+fn raster_uv(turns: u8) -> [[f32; 2]; 4] {
+    let corners = [[0.,0.], [1.,0.], [1.,1.], [0.,1.]];
+    std::array::from_fn(|corner| corners[(corner + 4 - usize::from(turns % 4)) % 4])
+}
+
+fn show_raster(ui: &mut egui::Ui, texture: egui::TextureId, native: egui::Vec2, zoom: f32, turns: u8) -> bool {
+    let extent = raster_extent(native, turns);
+    let available = ui.available_size().max(egui::vec2(1.0, 1.0));
+    let scale = (available.x / extent.x).min(available.y / extent.y).min(1.0) * zoom;
+    egui::ScrollArea::both().show(ui, |ui| {
+        let (rect, response) = ui.allocate_exact_size(extent * scale, egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            let mut mesh = egui::Mesh::with_texture(texture);
+            let positions = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+            mesh.vertices.extend(positions.into_iter().zip(raster_uv(turns)).map(|(pos, uv)| egui::epaint::Vertex {
+                pos, uv: egui::pos2(uv[0], uv[1]), color: egui::Color32::WHITE,
+            }));
+            mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+            ui.painter().add(egui::Shape::mesh(mesh));
+        }
+        response.clicked()
+    }).inner
+}
+
 impl Probe {
     fn new(cc: &eframe::CreationContext<'_>, base: &Path) -> Fallible<Self> {
         let stored = cc.storage.and_then(|s| s.get_string(theme::STORAGE_KEY));
@@ -163,12 +191,9 @@ impl Probe {
                 }
                 match index {
                     0 => {
-                        let available = ui.available_size().max(egui::vec2(1.0, 1.0));
-                        let native = self.pdf.resolution_vec2();
-                        let scale = (available.x / native.x).min(available.y / native.y).min(1.0) * self.shell.raster_zoom(index);
-                        egui::ScrollArea::both().show(ui, |ui| {
-                            if ui.add(egui::Image::new((self.pdf.id(), native * scale)).sense(egui::Sense::click())).clicked() { self.shell.activate(&mut self.active, index); }
-                        });
+                        if show_raster(ui, self.pdf.id(), self.pdf.resolution_vec2(), self.shell.raster_zoom(index), self.shell.raster_quarter_turns(index)) {
+                            self.shell.activate(&mut self.active, index);
+                        }
                     }
                     1 => {
                         egui::ScrollArea::both().show(ui, |ui| {
@@ -184,16 +209,9 @@ impl Probe {
                     _ if self.shell.ifc(index).is_some() => self.model_pane(ui, index),
                     _ => {
                         if let Some(texture) = self.shell.raster(index) {
-                            let native = texture.resolution_vec2();
-                            let available = ui.available_size().max(egui::vec2(1.0, 1.0));
-                            let scale = (available.x / native.x).min(available.y / native.y).min(1.0);
-                            let size = native * scale * self.shell.raster_zoom(index);
-                            let texture_id = texture.id();
-                            egui::ScrollArea::both().show(ui, |ui| {
-                                if ui.add(egui::Image::new((texture_id, size)).sense(egui::Sense::click())).clicked() {
-                                    self.shell.activate(&mut self.active, index);
-                                }
-                            });
+                            if show_raster(ui, texture.id(), texture.resolution_vec2(), self.shell.raster_zoom(index), self.shell.raster_quarter_turns(index)) {
+                                self.shell.activate(&mut self.active, index);
+                            }
                         } else if let Some(sheet) = self.shell.sheet(index) {
                             ui.strong(format!("Sheet: {}", sheet.name));
                             if sheet.clipped { ui.weak("Partial preview: limited rows, columns or long cell values."); }
@@ -292,5 +310,24 @@ mod camera_tests {
         assert!(rotated[0].abs() < 1e-6 && rotated[2] > 0.0);
         let reversed = pan_delta(-drag, 600.0, 8.0, 0.0, 0.0);
         for (a,b) in flat.into_iter().zip(reversed) { assert!((a+b).abs() < 1e-6); }
+    }
+}
+
+#[cfg(test)]
+mod raster_rotation_tests {
+    use super::*;
+
+    #[test]
+    fn clockwise_quarter_turn_swaps_extent_and_samples_bottom_left_at_top_left() {
+        let native = egui::vec2(640.0, 480.0);
+        assert_eq!(raster_extent(native, 1), egui::vec2(480.0, 640.0));
+        assert_eq!(raster_extent(native, 2), native);
+        assert_eq!(raster_extent(native, 3), egui::vec2(480.0, 640.0));
+        assert_eq!(raster_extent(native, 4), native);
+        assert_eq!(raster_uv(0), [[0.,0.], [1.,0.], [1.,1.], [0.,1.]]);
+        assert_eq!(raster_uv(1), [[0.,1.], [0.,0.], [1.,0.], [1.,1.]]);
+        assert_eq!(raster_uv(2), [[1.,1.], [0.,1.], [0.,0.], [1.,0.]]);
+        assert_eq!(raster_uv(3), [[1.,0.], [1.,1.], [0.,1.], [0.,0.]]);
+        assert_eq!(raster_uv(4), raster_uv(0));
     }
 }

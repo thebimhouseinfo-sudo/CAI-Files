@@ -75,6 +75,7 @@ pub(super) struct Shell {
     full: bool,
     properties: bool,
     raster_zoom: HashMap<usize, f32>,
+    raster_turns: HashMap<usize, u8>,
     pub(super) theme: Mode,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,7 +151,7 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>) -> Self {
         let folder = base.join("fixtures");
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None };
+        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None };
         out.browse(folder);
         out
     }
@@ -492,7 +493,15 @@ impl Shell {
             self.raster_zoom.remove(&index);
         }
     }
+    pub(super) fn raster_quarter_turns(&self, index: usize) -> u8 {
+        self.raster_turns.get(&index).copied().unwrap_or(0)
+    }
     fn zoom_controls(&mut self, ui: &mut egui::Ui, index: usize) {
+        if ui.button("Rotate 90°").on_hover_text("Rotate view clockwise (original file unchanged)").clicked() {
+            let next = (self.raster_quarter_turns(index) + 1) % 4;
+            if next == 0 { self.raster_turns.remove(&index); }
+            else { self.raster_turns.insert(index, next); }
+        }
         if ui.button("Fit").clicked() { self.change_zoom(index, None); }
         if ui.button("Zoom +").clicked() { self.change_zoom(index, Some(1.2)); }
         if ui.button("Zoom −").clicked() { self.change_zoom(index, Some(1.0 / 1.2)); }
@@ -506,6 +515,7 @@ impl Shell {
                 self.tabs[pos] = index;
                 self.documents.remove(active);
                 self.raster_zoom.remove(active);
+                self.raster_turns.remove(active);
             }
         }
         *active = index;
@@ -517,6 +527,7 @@ impl Shell {
             self.tabs.remove(pos);
             self.documents.remove(&index);
             self.raster_zoom.remove(&index);
+            self.raster_turns.remove(&index);
             if *active == index {
                 *active = self.tabs.get(pos.saturating_sub(1)).copied().unwrap_or(0);
             }
