@@ -61,6 +61,21 @@ pub(super) fn create_folder(parent: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(child)
 }
 
+pub(super) fn create_text_file(parent: &Path, name: &str) -> io::Result<PathBuf> {
+    if !parent.is_absolute() || !std::fs::symlink_metadata(parent)?.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Destination must be an existing absolute directory"));
+    }
+    validate_name(name)?;
+    let child = if Path::new(name).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("txt")) {
+        parent.join(name)
+    } else {
+        parent.join(format!("{name}.txt"))
+    };
+    // Atomic create-new: an existing file, directory or link cannot be overwritten.
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&child)?;
+    Ok(child)
+}
+
 fn validate_name(name: &str) -> io::Result<()> {
     let reserved_stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
     let legacy_device = ["COM", "LPT"].into_iter().any(|prefix| {
@@ -158,6 +173,32 @@ mod tests {
         assert!(create_folder(&root.0, "Hồ sơ 2").is_err());
         assert_eq!(std::fs::read(root.0.join("existing")).unwrap(), b"keep me");
         assert_eq!(children(&root.0).unwrap().len(), 2);
+    }
+
+
+    #[test]
+    fn creates_blank_txt_in_selected_folder_without_replacing_any_entry() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!("cai-new-txt-{}-{unique}", std::process::id())));
+        std::fs::create_dir(&root.0).unwrap();
+        let nested = root.0.join("Selected");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("occupied.txt"), b"original").unwrap();
+        std::fs::create_dir(nested.join("directory.txt")).unwrap();
+        for name in ["", "..", "../escape", "a/b", "bad. ", "CON", "PRN.txt", "occupied", "directory"] {
+            assert!(create_text_file(&nested, name).is_err(), "accepted {name:?}");
+        }
+        assert!(create_text_file(Path::new("."), "relative").is_err());
+        assert!(create_text_file(&nested.join("missing"), "no directory").is_err());
+        let file = create_text_file(&nested, "Hồ sơ 2").unwrap();
+        assert_eq!(file, nested.join("Hồ sơ 2.txt"));
+        assert_eq!(std::fs::read(file).unwrap(), b"");
+        let second = create_text_file(&nested, "With extension.TXT").unwrap();
+        assert_eq!(second, nested.join("With extension.TXT"));
+        assert!(create_text_file(&nested, "Hồ sơ 2").is_err());
+        assert_eq!(std::fs::read(nested.join("occupied.txt")).unwrap(), b"original");
+        assert!(!root.0.join("escape.txt").exists());
+        assert_eq!(children(&nested).unwrap().len(), 4);
     }
 
     #[cfg(windows)]

@@ -117,7 +117,7 @@ struct PendingRaster {
     result: mpsc::Receiver<Result<Decoded, String>>,
 }
 
-enum NameOperation { NewFolder, Rename(PathBuf) }
+enum NameOperation { NewFolder, NewText, Rename(PathBuf) }
 struct NameForm { parent: PathBuf, op: NameOperation, name: String, error: Option<String> }
 
 fn same_file_path(a: &Path, b: &Path) -> bool {
@@ -165,11 +165,21 @@ impl Shell {
             }
         }
     }
-    fn begin_new_folder(&mut self, parent: &Path) {
-        self.name_form = Some(NameForm { parent: parent.to_owned(), op: NameOperation::NewFolder, name: String::new(), error: None });
+    fn new_actions(&mut self, ui: &mut egui::Ui, parent: &Path) {
+        let op = if ui.button("Folder…").clicked() {
+            Some(NameOperation::NewFolder)
+        } else if ui.button("Text File…").clicked() {
+            Some(NameOperation::NewText)
+        } else {
+            None
+        };
+        if let Some(op) = op {
+            self.name_form = Some(NameForm { parent: parent.to_owned(), op, name: String::new(), error: None });
+            ui.close();
+        }
     }
     fn folder_actions(&mut self, ui: &mut egui::Ui, folder: &Path) {
-        if ui.button("New Folder…").clicked() { self.begin_new_folder(folder); ui.close(); }
+        ui.menu_button("New", |ui| self.new_actions(ui, folder));
         copy_path_action(ui, folder);
         if ui.button("Add to Favorites").clicked() { self.favorite(folder.to_owned()); ui.close(); }
     }
@@ -193,13 +203,14 @@ impl Shell {
         ui.group(|ui| {
             match &form.op {
                 NameOperation::NewFolder => { ui.strong("New Folder"); }
+                NameOperation::NewText => { ui.strong("New Text File"); ui.weak(".txt is added if missing"); }
                 NameOperation::Rename(source) => { ui.strong("Rename File"); ui.weak(source.display().to_string()); }
             }
             ui.weak(format!("In {}", form.parent.display()));
-            let field = ui.add(egui::TextEdit::singleline(&mut form.name).hint_text("Folder name"));
+            let field = ui.add(egui::TextEdit::singleline(&mut form.name).hint_text("Name"));
             save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.horizontal(|ui| {
-                save |= ui.button(if matches!(form.op, NameOperation::NewFolder) {"Create"} else {"Rename"}).clicked();
+                save |= ui.button(if matches!(&form.op, NameOperation::Rename(_)) {"Rename"} else {"Create"}).clicked();
                 cancel = ui.button("Cancel").clicked();
             });
             if let Some(err) = &form.error { ui.label(err); }
@@ -208,6 +219,7 @@ impl Shell {
         else if save {
             let result = match &form.op {
                 NameOperation::NewFolder => folder_tree::create_folder(&form.parent, &form.name),
+                NameOperation::NewText => folder_tree::create_text_file(&form.parent, &form.name),
                 NameOperation::Rename(source) if rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), source) =>
                     Err(std::io::Error::other("Close this document before renaming. Bundled fixtures cannot be renamed.")),
                 NameOperation::Rename(source) => folder_tree::rename_file(source, &form.name),
@@ -643,7 +655,7 @@ impl Probe {
                 ui.horizontal(|ui| {
                     let current_row = ui.selectable_label(false, RichText::new(label).strong()).on_hover_text(current.display().to_string());
                     current_row.context_menu(|ui| self.shell.folder_actions(ui, &current));
-                    if ui.small_button("+").on_hover_text("New Folder").clicked() { self.shell.begin_new_folder(&current); }
+                    ui.menu_button("+", |ui| self.shell.new_actions(ui, &current)).response.on_hover_text("New");
                 });
                 self.shell.name_form(ui);
                 if ui.small_button("Refresh").clicked() { self.shell.browse(current.clone()); }
