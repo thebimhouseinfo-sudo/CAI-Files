@@ -105,6 +105,12 @@ enum Decoded { Raster(RenderedRaster), Sheet(super::xlsx_preview::Sheet), Ifc(su
 struct RenderedRaster { image: image::RgbaImage, pages: Option<u32> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PdfPage { index: u32, count: u32 }
+
+fn pdf_page_number(value: &str, count: u32) -> Option<u32> {
+    let value = value.trim();
+    if !value.bytes().all(|c| c.is_ascii_digit()) { return None; }
+    value.parse::<u32>().ok()?.checked_sub(1).filter(|&index| index < count)
+}
 enum DocumentBody { Text(String), Raster(PreviewKind, egui::TextureHandle, Option<PdfPage>), Sheet(super::xlsx_preview::Sheet), Ifc(super::IfcView) }
 #[derive(Clone, Copy)]
 enum RasterDestination { Open { new_tab: bool }, Page { tab: usize, index: u32 } }
@@ -376,6 +382,23 @@ impl Shell {
             }
         }
         ui.label(format!("Page {} / {}", page.index + 1, page.count));
+        let input_id = ui.id().with(("pdf-page-number", tab));
+        let mut page_input = ui.data_mut(|data| data.get_temp::<String>(input_id)).unwrap_or_default();
+        let field = ui.add_enabled(self.pending_raster.is_none(),
+            egui::TextEdit::singleline(&mut page_input).desired_width(54.0).hint_text("Page"));
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let target = pdf_page_number(&page_input, page.count);
+        if !page_input.trim().is_empty() && target.is_none() {
+            ui.weak(format!("Enter 1–{}", page.count));
+        }
+        let jump = ui.add_enabled(self.pending_raster.is_none() && target.is_some(), egui::Button::new("Go")).clicked();
+        if (jump || enter) && self.pending_raster.is_none() {
+            if let Some(index) = target {
+                if index != page.index { go = Some(index); }
+                page_input.clear();
+            }
+        }
+        ui.data_mut(|data| data.insert_temp(input_id, page_input));
         if let Some(index) = go {
             let path = self.documents[&tab].path.clone();
             self.start_raster(ui.ctx(), &path, PreviewKind::Pdf, RasterDestination::Page { tab, index });
@@ -786,6 +809,16 @@ impl Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_page_number_accepts_one_based_bounds_without_clamping() {
+        assert_eq!(pdf_page_number("1", 38), Some(0));
+        assert_eq!(pdf_page_number(" 38 ", 38), Some(37));
+        for invalid in ["", "0", "39", "-1", "+1", "1.5", "4294967296"] {
+            assert_eq!(pdf_page_number(invalid, 38), None, "{invalid:?}");
+        }
+        assert_eq!(pdf_page_number("1", 0), None);
+    }
     #[test]
     fn failed_text_open_preserves_active_document_and_valid_opens_follow_tab_intent() {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
