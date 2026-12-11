@@ -54,6 +54,14 @@ pub(super) fn create_folder(parent: &Path, name: &str) -> io::Result<PathBuf> {
     if !parent.is_absolute() || !std::fs::symlink_metadata(parent)?.is_dir() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Destination must be an existing absolute directory"));
     }
+    validate_name(name)?;
+    let child = parent.join(name);
+    // One exclusive OS operation. Existing paths and data are never replaced.
+    std::fs::create_dir(&child)?;
+    Ok(child)
+}
+
+fn validate_name(name: &str) -> io::Result<()> {
     let reserved_stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
     let legacy_device = ["COM", "LPT"].into_iter().any(|prefix| {
         reserved_stem.strip_prefix(prefix).is_some_and(|suffix|
@@ -64,10 +72,43 @@ pub(super) fn create_folder(parent: &Path, name: &str) -> io::Result<PathBuf> {
         matches!(reserved_stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || legacy_device {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Enter one valid folder name, without a path"));
     }
-    let child = parent.join(name);
-    // One exclusive OS operation. Existing paths and data are never replaced.
-    std::fs::create_dir(&child)?;
-    Ok(child)
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn rename_file(source: &Path, name: &str) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(existing: *const u16, new_path: *const u16) -> i32;
+    }
+
+    validate_name(name)?;
+    if !source.is_absolute() || !std::fs::symlink_metadata(source)?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select an existing regular file"));
+    }
+    let parent = source.parent().ok_or_else(|| io::Error::other("File parent is unavailable"))?;
+    let target = parent.join(name);
+    if target == source { return Ok(target); }
+    fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+        let mut units: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if units.contains(&0) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid path")); }
+        units.push(0);
+        Ok(units)
+    }
+    let existing = wide_path(source)?;
+    let new_path = wide_path(&target)?;
+    // Unlike std::fs::rename, MoveFileW must not replace an existing target.
+    // The UTF-16 buffers are NUL-terminated and valid for the duration of the call.
+    if unsafe { MoveFileW(existing.as_ptr(), new_path.as_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(target)
+}
+
+#[cfg(not(windows))]
+pub(super) fn rename_file(_: &Path, _: &str) -> io::Result<PathBuf> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Rename is available on Windows in this build"))
 }
 
 #[cfg(test)]
@@ -117,6 +158,27 @@ mod tests {
         assert!(create_folder(&root.0, "Hồ sơ 2").is_err());
         assert_eq!(std::fs::read(root.0.join("existing")).unwrap(), b"keep me");
         assert_eq!(children(&root.0).unwrap().len(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_rename_never_replaces_the_destination() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!("cai-rename-{}-{unique}", std::process::id())));
+        std::fs::create_dir(&root.0).unwrap();
+        let source = root.0.join("old.txt");
+        std::fs::write(&source, b"source bytes").unwrap();
+        let occupied = root.0.join("occupied.txt");
+        std::fs::write(&occupied, b"do not overwrite").unwrap();
+        assert!(rename_file(&source, "occupied.txt").is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), b"source bytes");
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"do not overwrite");
+        assert!(rename_file(&source, "../escape.txt").is_err());
+        let new = rename_file(&source, "Hồ sơ.txt").unwrap();
+        assert_eq!(new, root.0.join("Hồ sơ.txt"));
+        assert!(!source.exists());
+        assert_eq!(std::fs::read(new).unwrap(), b"source bytes");
+        assert_eq!(std::fs::read(occupied).unwrap(), b"do not overwrite");
     }
 
 }

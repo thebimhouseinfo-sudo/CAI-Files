@@ -69,7 +69,7 @@ pub(super) struct Shell {
     folder: PathBuf,
     folder_rows: HashMap<PathBuf, Result<Vec<Entry>, String>>,
     folder_error: Option<String>,
-    new_folder: Option<NewFolder>,
+    name_form: Option<NameForm>,
     view_ribbon: bool,
     ribbon: bool,
     full: bool,
@@ -113,7 +113,21 @@ struct PendingRaster {
     result: mpsc::Receiver<Result<Decoded, String>>,
 }
 
-struct NewFolder { parent: PathBuf, name: String, error: Option<String> }
+enum NameOperation { NewFolder, Rename(PathBuf) }
+struct NameForm { parent: PathBuf, op: NameOperation, name: String, error: Option<String> }
+
+fn same_file_path(a: &Path, b: &Path) -> bool {
+    a == b || match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn rename_blocked(base: &Path, documents: &HashMap<usize, Document>, pending: Option<&PendingRaster>, path: &Path) -> bool {
+    LABELS.iter().any(|label| same_file_path(&base.join("fixtures").join(label), path))
+        || documents.values().any(|doc| same_file_path(&doc.path, path))
+        || pending.is_some_and(|job| same_file_path(&job.path, path))
+}
 
 fn copy_path_action(ui: &mut egui::Ui, path: &Path) {
     if ui.button("Copy Path").clicked() {
@@ -126,14 +140,14 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>) -> Self {
         let folder = base.join("fixtures");
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, new_folder: None };
+        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None };
         out.browse(folder);
         out
     }
     fn browse(&mut self, folder: PathBuf) -> bool {
         match folder_tree::children(&folder) {
             Ok(entries) => {
-                if self.folder != folder { self.new_folder = None; }
+                if self.folder != folder { self.name_form = None; }
                 self.folder_rows.clear();
                 self.folder_rows.insert(folder.clone(), Ok(entries));
                 self.folder_error = None;
@@ -148,36 +162,58 @@ impl Shell {
         }
     }
     fn begin_new_folder(&mut self, parent: &Path) {
-        self.new_folder = Some(NewFolder { parent: parent.to_owned(), name: String::new(), error: None });
+        self.name_form = Some(NameForm { parent: parent.to_owned(), op: NameOperation::NewFolder, name: String::new(), error: None });
     }
     fn folder_actions(&mut self, ui: &mut egui::Ui, folder: &Path) {
         if ui.button("New Folder…").clicked() { self.begin_new_folder(folder); ui.close(); }
         copy_path_action(ui, folder);
         if ui.button("Add to Favorites").clicked() { self.favorite(folder.to_owned()); ui.close(); }
     }
-    fn new_folder_form(&mut self, ui: &mut egui::Ui) {
-        let Some(form) = &mut self.new_folder else { return; };
+    fn file_actions(&mut self, ui: &mut egui::Ui, path: &Path) {
+        copy_path_action(ui, path);
+        let open = rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), path);
+        let rename = ui.add_enabled(cfg!(windows) && !open, egui::Button::new("Rename…"));
+        if open { rename.clone().on_disabled_hover_text("Close this document before renaming. Bundled fixtures cannot be renamed."); }
+        if rename.clicked() {
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) {
+                self.name_form = Some(NameForm { parent: parent.to_owned(),
+                    op: NameOperation::Rename(path.to_owned()), name: name.to_owned(), error: None });
+            }
+            ui.close();
+        }
+    }
+    fn name_form(&mut self, ui: &mut egui::Ui) {
+        let Some(form) = &mut self.name_form else { return; };
         let mut save = false;
         let mut cancel = false;
         ui.group(|ui| {
-            ui.strong("New Folder");
+            match &form.op {
+                NameOperation::NewFolder => { ui.strong("New Folder"); }
+                NameOperation::Rename(source) => { ui.strong("Rename File"); ui.weak(source.display().to_string()); }
+            }
             ui.weak(format!("In {}", form.parent.display()));
             let field = ui.add(egui::TextEdit::singleline(&mut form.name).hint_text("Folder name"));
             save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.horizontal(|ui| {
-                save |= ui.button("Create").clicked();
+                save |= ui.button(if matches!(form.op, NameOperation::NewFolder) {"Create"} else {"Rename"}).clicked();
                 cancel = ui.button("Cancel").clicked();
             });
             if let Some(err) = &form.error { ui.label(err); }
         });
-        if cancel { self.new_folder = None; }
+        if cancel { self.name_form = None; }
         else if save {
-            match folder_tree::create_folder(&form.parent, &form.name) {
+            let result = match &form.op {
+                NameOperation::NewFolder => folder_tree::create_folder(&form.parent, &form.name),
+                NameOperation::Rename(source) if rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), source) =>
+                    Err(std::io::Error::other("Close this document before renaming. Bundled fixtures cannot be renamed.")),
+                NameOperation::Rename(source) => folder_tree::rename_file(source, &form.name),
+            };
+            match result {
                 Ok(_) => {
                     self.folder_rows.remove(&form.parent);
-                    self.new_folder = None;
+                    self.name_form = None;
                 }
-                Err(err) => form.error = Some(format!("Folder not created: {err}")),
+                Err(err) => form.error = Some(format!("No change made: {err}")),
             }
         }
     }
@@ -221,7 +257,7 @@ impl Shell {
                         self.open_text(active, &path, false);
                     }
                     row.context_menu(|ui| {
-                        copy_path_action(ui, &path);
+                        self.file_actions(ui, &path);
                         if ui.button("View in New Tab").clicked() { self.open_text(active, &path, true); ui.close(); }
                     });
                 } else if let Some(kind) = (entry.kind == Kind::File).then(|| PreviewKind::select(&path)).flatten() {
@@ -231,12 +267,14 @@ impl Shell {
                         self.open_raster(ui.ctx(), active, &path, kind, false);
                     }
                     row.context_menu(|ui| {
-                        copy_path_action(ui, &path);
+                        self.file_actions(ui, &path);
                         if ui.button("View in New Tab").clicked() { self.open_raster(ui.ctx(), active, &path, kind, true); ui.close(); }
                     });
                 } else {
                     ui.label(entry.name).on_hover_text("Listed only; preview is unavailable for this format.")
-                        .context_menu(|ui| copy_path_action(ui, &path));
+                        .context_menu(|ui| {
+                            if entry.kind == Kind::File { self.file_actions(ui, &path); } else { copy_path_action(ui, &path); }
+                        });
                 }
             });
         }
@@ -581,7 +619,7 @@ impl Probe {
                     current_row.context_menu(|ui| self.shell.folder_actions(ui, &current));
                     if ui.small_button("+").on_hover_text("New Folder").clicked() { self.shell.begin_new_folder(&current); }
                 });
-                self.shell.new_folder_form(ui);
+                self.shell.name_form(ui);
                 if ui.small_button("Refresh").clicked() { self.shell.browse(current.clone()); }
                 if let Some(job) = self.shell.pending_raster.as_ref() {
                     if job.discarded {
