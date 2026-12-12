@@ -74,6 +74,7 @@ pub(super) struct Shell {
     ribbon: bool,
     full: bool,
     properties: bool,
+    demo: bool,
     raster_zoom: HashMap<usize, f32>,
     raster_turns: HashMap<usize, u8>,
     comparisons: HashMap<usize, Comparison>,
@@ -172,10 +173,10 @@ fn copy_path_action(ui: &mut egui::Ui, path: &Path) {
 }
 
 impl Shell {
-    pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>) -> Self {
-        let folder = base.join("fixtures");
+    pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>, demo: bool) -> Self {
+        let folder = if demo { base.join("fixtures") } else { base.to_path_buf() };
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), tabs: vec![0], documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None };
+        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None };
         out.browse(folder);
         out
     }
@@ -286,7 +287,7 @@ impl Shell {
                 continue;
             }
             if !entry.name.to_lowercase().contains(q) { continue; }
-            let preview = (entry.kind == Kind::File).then(|| LABELS.iter().position(|name| path == self.base.join("fixtures").join(name))).flatten();
+            let preview = (self.demo && entry.kind == Kind::File).then(|| LABELS.iter().position(|name| path == self.base.join("fixtures").join(name))).flatten();
             ui.push_id(&path, |ui| {
                 if let Some(i) = preview {
                     let row = ui.selectable_label(!self.tabs.is_empty() && *active == i, entry.name);
@@ -371,6 +372,9 @@ impl Shell {
             Some(DocumentBody::Ifc(_)) => "IFC",
             None => TYPES.get(index).copied().unwrap_or("Document"),
         }
+    }
+    pub(super) fn needs_ifc_gpu(&self) -> bool {
+        self.pending_raster.as_ref().is_some_and(|job| !job.discarded && job.kind == PreviewKind::Ifc)
     }
     fn discard_raster(&mut self) {
         if let Some(job) = &mut self.pending_raster { job.discarded = true; }
@@ -599,7 +603,7 @@ impl Shell {
 }
 impl Probe {
     pub(super) fn shell_frame(&mut self, ui: &mut egui::Ui) {
-        self.shell.poll_raster(ui.ctx(), &mut self.active, Some(&self.gpu));
+        self.shell.poll_raster(ui.ctx(), &mut self.active, self.gpu.as_ref());
         let p = self.shell.theme.palette();
         if ui.input(|i| i.key_pressed(egui::Key::F11)) { self.shell.full = !self.shell.full; }
         if self.shell.full {
@@ -641,7 +645,7 @@ impl Probe {
                         }
                     }
                 });
-                ui.menu_button("Help", |ui| { ui.label("M0 research build. Bundled documents only."); });
+                ui.menu_button("Help", |ui| { ui.label("CAI-Files preview build. Use Explorer to open a supported local file."); });
             });
         });
         if self.shell.ribbon {
@@ -887,8 +891,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn normal_shell_starts_on_empty_folder_without_demo_tabs_or_fixtures() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("cai-startup-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let shell = Shell::new(&base, Mode::Dark, None, false);
+        let absent = !base.join("fixtures").exists();
+        std::fs::remove_dir(&base).unwrap();
+        assert!(absent);
+        assert!(!shell.demo);
+        assert_eq!(shell.folder, base);
+        assert!(shell.tabs.is_empty());
+        assert!(matches!(shell.folder_rows.get(&base), Some(Ok(rows)) if rows.is_empty()));
+        assert!(shell.folder_error.is_none());
+    }
+
+    #[test]
     fn compare_swap_preserves_opacity_and_pan_and_closing_either_tab_unlinks_it() {
-        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None);
+        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None, true);
         shell.tabs = vec![0, 8, 10];
         let mut active = 0;
         shell.comparisons.insert(0, Comparison::new(8));
@@ -930,7 +950,7 @@ mod tests {
         struct Cleanup(PathBuf);
         impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
         let _cleanup = Cleanup(root.clone());
-        let mut shell = Shell::new(&root, Mode::Dark, None);
+        let mut shell = Shell::new(&root, Mode::Dark, None, true);
         let mut active = 0;
         let a = root.join("a.txt");
         let b = root.join("b.md");
@@ -957,7 +977,7 @@ mod tests {
     #[test]
     fn superseded_pdf_cannot_replace_current_tab_and_error_is_non_destructive() {
         let ctx = egui::Context::default();
-        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None);
+        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None, true);
         let mut active = 0;
         let path = PathBuf::from("chosen.pdf");
         let (tx, result) = mpsc::channel();
@@ -979,7 +999,7 @@ mod tests {
 
     #[test]
     fn zoom_is_local_to_each_tab_and_is_discarded_on_close() {
-        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None);
+        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None, true);
         let mut active = 0;
         shell.change_zoom(0, Some(2.0));
         assert_eq!(shell.raster_zoom(0), 2.0);
@@ -997,7 +1017,7 @@ mod tests {
     #[test]
     fn inaccessible_favorite_does_not_replace_folder() {
         let root = std::env::temp_dir();
-        let mut shell = Shell::new(&root, Mode::Dark, None);
+        let mut shell = Shell::new(&root, Mode::Dark, None, true);
         assert!(shell.browse(root.clone()));
         shell.favorites = true;
         let inaccessible = PathBuf::from("relative-favorite");
@@ -1011,7 +1031,7 @@ mod tests {
     #[test]
     fn pdf_navigation_keeps_tab_and_preserves_last_page_on_failure() {
         let ctx = egui::Context::default();
-        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None);
+        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None, true);
         let mut active = 0;
         let path = PathBuf::from("drawing.pdf");
         let inject = |shell: &mut Shell, destination, result_value| {

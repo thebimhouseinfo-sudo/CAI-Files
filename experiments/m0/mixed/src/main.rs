@@ -86,11 +86,12 @@ struct Probe {
     mode: usize,
     active: usize,
     rows: Vec<Vec<String>>,
-    pdf: egui::TextureHandle,
-    scene: Arc<egui::mutex::Mutex<Scene>>,
+    pdf: Option<egui::TextureHandle>,
+    scene: Option<Arc<egui::mutex::Mutex<Scene>>>,
     fixture_camera: CameraPose,
     visible: [bool; 2],
-    gpu: td::Context,
+    gpu: Option<td::Context>,
+    gpu_attempted: bool,
 }
 fn raster_extent(native: egui::Vec2, turns: u8) -> egui::Vec2 {
     if turns % 2 == 0 { native } else { egui::vec2(native.y, native.x) }
@@ -125,25 +126,30 @@ fn show_raster(ui: &mut egui::Ui, texture: egui::TextureId, native: egui::Vec2, 
 }
 
 impl Probe {
-    fn new(cc: &eframe::CreationContext<'_>, base: &Path) -> Fallible<Self> {
+    fn new(cc: &eframe::CreationContext<'_>, base: &Path, demo: bool) -> Fallible<Self> {
         let stored = cc.storage.and_then(|s| s.get_string(theme::STORAGE_KEY));
         let theme = theme::Mode::read(stored.as_deref());
         theme.install(&cc.egui_ctx);
         let favorites = cc.storage.and_then(|s| s.get_string("cai.favorite-folders.v1"));
-        let img = raster(base)?;
-        let pdf = cc.egui_ctx.load_texture("sample-pdf", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR);
-        let rows = workbook(base)?;
-        let cpu = cpu_model(base)?;
-        let context = td::Context::from_gl_context(cc.gl.as_ref().ok_or("glow context unavailable")?.clone())?;
-        let model = td::Model::<td::ColorMaterial>::new(&context, &cpu)?;
-        Ok(Self { shell: shell::Shell::new(base, theme, favorites), mode: 0, active: 0, rows, pdf, scene: Arc::new(egui::mutex::Mutex::new(Scene { context: context.clone(), model })),
-            fixture_camera: CameraPose::new([0.0; 3], 8.0), visible: [true; 2], gpu: context })
+        // The normal Explorer never loads the bundled demo files or creates a 3D model at startup.
+        let (rows, pdf, scene, gpu) = if demo {
+            let img = raster(base)?;
+            let pdf = cc.egui_ctx.load_texture("sample-pdf", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR);
+            let rows = workbook(base)?;
+            let cpu = cpu_model(base)?;
+            let context = td::Context::from_gl_context(cc.gl.as_ref().ok_or("glow context unavailable")?.clone())?;
+            let model = td::Model::<td::ColorMaterial>::new(&context, &cpu)?;
+            (rows, Some(pdf), Some(Arc::new(egui::mutex::Mutex::new(Scene { context: context.clone(), model }))), Some(context))
+        } else { (Vec::new(), None, None, None) };
+        Ok(Self { shell: shell::Shell::new(base, theme, favorites, demo), mode: 0, active: 0, rows, pdf, scene,
+            fixture_camera: CameraPose::new([0.0; 3], 8.0), visible: [true; 2], gpu, gpu_attempted: demo })
     }
     fn model_pane(&mut self, ui: &mut egui::Ui, index: usize) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::click_and_drag());
         if response.clicked() || response.dragged() { self.shell.activate(&mut self.active, index); }
         let (pose, scene, visible) = if index == 2 {
-            (&mut self.fixture_camera, Arc::clone(&self.scene), self.visible.to_vec())
+            let Some(scene) = &self.scene else { return; };
+            (&mut self.fixture_camera, Arc::clone(scene), self.visible.to_vec())
         } else if let Some(view) = self.shell.ifc_mut(index) {
             (&mut view.pose, Arc::clone(&view.scene), view.visible.snapshot())
         } else { return; };
@@ -183,7 +189,7 @@ impl Probe {
         });
     }
     fn raster_descriptor(&self, index: usize) -> Option<(egui::TextureId, egui::Vec2)> {
-        let texture = if index == 0 { &self.pdf } else { self.shell.raster(index)? };
+        let texture = if index == 0 { self.pdf.as_ref()? } else { self.shell.raster(index)? };
         Some((texture.id(), texture.resolution_vec2()))
     }
 
@@ -274,7 +280,11 @@ impl eframe::App for Probe {
         storage.set_string(theme::STORAGE_KEY, self.shell.theme.stored().to_owned());
         storage.set_string("cai.favorite-folders.v1", self.shell.favorite_paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"));
     }
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if !self.gpu_attempted && self.shell.needs_ifc_gpu() {
+            self.gpu_attempted = true;
+            self.gpu = frame.gl().and_then(|gl| td::Context::from_gl_context(gl.clone()).ok());
+        }
         self.shell_frame(ui);
     }
 }
@@ -316,13 +326,14 @@ fn run() -> Fallible<()> {
             Ok(())
         }
         Some("--self-test") => check(&base),
-        _ => {
-            eframe::run_native("CAI M0 Mixed", eframe::NativeOptions {
+        mode => {
+            let demo = mode == Some("--demo");
+            eframe::run_native("CAI-Files", eframe::NativeOptions {
                 renderer: eframe::Renderer::Glow,
                 depth_buffer: 24,
                 viewport: egui::ViewportBuilder::default().with_app_id("CAI-Files").with_inner_size([1200.0, 750.0]),
                 ..Default::default()
-            }, Box::new(move |cc| Ok(Box::new(Probe::new(cc, &base).map_err(|e| std::io::Error::other(e.to_string()))?))))?;
+            }, Box::new(move |cc| Ok(Box::new(Probe::new(cc, &base, demo).map_err(|e| std::io::Error::other(e.to_string()))?))))?;
             Ok(())
         }
     }
