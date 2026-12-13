@@ -1,6 +1,6 @@
 //! Reference-aligned M0 shell, not the production CAI framework.
 use super::{Probe, folder_tree::{self, Entry, Kind}, theme::Mode};
-use std::{collections::HashMap, sync::mpsc};
+use std::{collections::{BTreeSet, HashMap}, sync::mpsc};
 use eframe::egui::{self, Color32, RichText};
 use std::path::{Path, PathBuf};
 
@@ -70,7 +70,8 @@ pub(super) struct Shell {
     folder_rows: HashMap<PathBuf, Result<Vec<Entry>, String>>,
     folder_error: Option<String>,
     name_form: Option<NameForm>,
-    copy_source: Option<PathBuf>,
+    selected_files: BTreeSet<PathBuf>,
+    copy_sources: Vec<PathBuf>,
     pending_copy: Option<PendingCopy>,
     copy_notice: Option<String>,
     view_ribbon: bool,
@@ -155,7 +156,29 @@ struct PendingRaster {
 enum NameOperation { NewFolder, NewText, Rename(PathBuf) }
 struct PendingCopy {
     destination: PathBuf,
-    result: mpsc::Receiver<std::io::Result<PathBuf>>,
+    result: mpsc::Receiver<CopySummary>,
+}
+#[derive(Default)]
+struct CopySummary { copied: usize, failed: usize, first_error: Option<String> }
+
+fn copy_batch(sources: &[PathBuf], destination: &Path) -> CopySummary {
+    let mut out = CopySummary::default();
+    for source in sources {
+        match folder_tree::copy_file_into(source, destination) {
+            Ok(_) => out.copied += 1,
+            Err(err) => {
+                out.failed += 1;
+                if out.first_error.is_none() {
+                    out.first_error = Some(format!("{}: {err}", source.display()));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn copy_targets(selected: &BTreeSet<PathBuf>, hit: &Path) -> Vec<PathBuf> {
+    if selected.contains(hit) { selected.iter().cloned().collect() } else { vec![hit.to_owned()] }
 }
 struct NameForm { parent: PathBuf, op: NameOperation, name: String, error: Option<String> }
 
@@ -183,14 +206,14 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>, demo: bool) -> Self {
         let folder = if demo { base.join("fixtures") } else { base.to_path_buf() };
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, copy_source: None, pending_copy: None, copy_notice: None };
+        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), copy_sources: Vec::new(), pending_copy: None, copy_notice: None };
         out.browse(folder);
         out
     }
     fn browse(&mut self, folder: PathBuf) -> bool {
         match folder_tree::children(&folder) {
             Ok(entries) => {
-                if self.folder != folder { self.name_form = None; }
+                if self.folder != folder { self.name_form = None; self.selected_files.clear(); }
                 self.folder_rows.clear();
                 self.folder_rows.insert(folder.clone(), Ok(entries));
                 self.folder_error = None;
@@ -219,13 +242,14 @@ impl Shell {
     }
     fn start_copy(&mut self, ctx: &egui::Context, destination: &Path) {
         if self.pending_copy.is_some() { return; }
-        let Some(source) = self.copy_source.clone() else { return; };
+        if self.copy_sources.is_empty() { return; }
+        let sources = self.copy_sources.clone();
         let destination = destination.to_owned();
         let worker_dest = destination.clone();
         let (tx, result) = mpsc::channel();
         let repaint = ctx.clone();
         match std::thread::Builder::new().name("cai-file-copy".into()).spawn(move || {
-            let _ = tx.send(folder_tree::copy_file_into(&source, &worker_dest));
+            let _ = tx.send(copy_batch(&sources, &worker_dest));
             repaint.request_repaint();
         }) {
             Ok(_) => {
@@ -240,17 +264,18 @@ impl Shell {
         let result = match copy.result.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("Copy worker disconnected")),
+            Err(mpsc::TryRecvError::Disconnected) => CopySummary { copied: 0, failed: 0, first_error: Some("Copy worker disconnected; inspect the destination".into()) },
         };
         let Some(copy) = self.pending_copy.take() else { return; };
         self.folder_rows.remove(&copy.destination);
-        self.copy_notice = Some(match result {
-            Ok(path) => format!("Copied to {}", path.display()),
-            Err(err) => format!("Copy failed in {}: {err}", copy.destination.display()),
+        self.copy_notice = Some(match (result.failed, result.first_error) {
+            (_, None) => format!("Copied {} file(s) to {}", result.copied, copy.destination.display()),
+            (0, Some(err)) => err,
+            (failed, Some(err)) => format!("Copied {}; failed {failed}. First error: {err}", result.copied),
         });
     }
     fn folder_actions(&mut self, ui: &mut egui::Ui, folder: &Path) {
-        if ui.add_enabled(cfg!(windows) && self.copy_source.is_some() && self.pending_copy.is_none(), egui::Button::new("Paste Copied File")).clicked() {
+        if ui.add_enabled(cfg!(windows) && !self.copy_sources.is_empty() && self.pending_copy.is_none(), egui::Button::new("Paste Copied Files")).clicked() {
             self.start_copy(ui.ctx(), folder);
             ui.close();
         }
@@ -260,9 +285,11 @@ impl Shell {
     }
     fn file_actions(&mut self, ui: &mut egui::Ui, path: &Path) {
         copy_path_action(ui, path);
-        if ui.add_enabled(cfg!(windows) && self.pending_copy.is_none(), egui::Button::new("Copy File")).clicked() {
-            self.copy_source = Some(path.to_owned());
-            self.copy_notice = Some(format!("Ready to paste: {}", path.display()));
+        let targets = copy_targets(&self.selected_files, path);
+        let label = if targets.len() > 1 { format!("Copy {} Selected Files", targets.len()) } else { "Copy File".to_owned() };
+        if ui.add_enabled(cfg!(windows) && self.pending_copy.is_none(), egui::Button::new(label)).clicked() {
+            self.copy_notice = Some(format!("Ready to paste {} file(s)", targets.len()));
+            self.copy_sources = targets;
             ui.close();
         }
         let open = rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), path);
@@ -313,6 +340,18 @@ impl Shell {
             }
         }
     }
+    fn file_row(&mut self, ui: &mut egui::Ui, path: &Path, name: String, active: bool) -> (egui::Response, bool, bool) {
+        let modifiers = ui.input(|x| x.modifiers);
+        let row = ui.selectable_label(active || self.selected_files.contains(path), name)
+            .on_hover_text(path.display().to_string());
+        if modifiers.ctrl {
+            if row.clicked() { self.selected_files.insert(path.to_owned()); }
+            if row.secondary_clicked() { self.selected_files.remove(path); }
+        }
+        let open = row.clicked() && !modifiers.ctrl && !modifiers.shift;
+        if open { self.selected_files.clear(); }
+        (row, open, !modifiers.ctrl)
+    }
     fn tree(&mut self, ui: &mut egui::Ui, folder: &Path, active: &mut usize, q: &str, depth: usize) {
         if depth == 32 {
             ui.weak("Enter this folder's path to browse deeper.");
@@ -348,29 +387,26 @@ impl Shell {
                     });
                 } else if entry.kind == Kind::File && super::text_preview::accepts(&path) {
                     let selected = self.documents.get(active).is_some_and(|d| d.path == path);
-                    let row = ui.selectable_label(selected, entry.name).on_hover_text(path.display().to_string());
-                    if row.clicked() && !ui.input(|x| x.modifiers.ctrl || x.modifiers.shift) {
-                        self.open_text(active, &path, false);
-                    }
-                    row.context_menu(|ui| {
+                    let (row, open_now, menu) = self.file_row(ui, &path, entry.name, selected);
+                    if open_now { self.open_text(active, &path, false); }
+                    if menu { row.context_menu(|ui| {
                         self.file_actions(ui, &path);
                         if ui.button("View in New Tab").clicked() { self.open_text(active, &path, true); ui.close(); }
-                    });
+                    }); }
                 } else if let Some(kind) = (entry.kind == Kind::File).then(|| PreviewKind::select(&path)).flatten() {
                     let selected = self.documents.get(active).is_some_and(|d| d.path == path);
-                    let row = ui.selectable_label(selected, entry.name).on_hover_text(path.display().to_string());
-                    if row.clicked() && !ui.input(|x| x.modifiers.ctrl || x.modifiers.shift) {
-                        self.open_raster(ui.ctx(), active, &path, kind, false);
-                    }
-                    row.context_menu(|ui| {
+                    let (row, open_now, menu) = self.file_row(ui, &path, entry.name, selected);
+                    if open_now { self.open_raster(ui.ctx(), active, &path, kind, false); }
+                    if menu { row.context_menu(|ui| {
                         self.file_actions(ui, &path);
                         if ui.button("View in New Tab").clicked() { self.open_raster(ui.ctx(), active, &path, kind, true); ui.close(); }
-                    });
+                    }); }
+                } else if entry.kind == Kind::File {
+                    let (row, _, menu) = self.file_row(ui, &path, entry.name, false);
+                    if menu { row.context_menu(|ui| self.file_actions(ui, &path)); }
                 } else {
-                    ui.label(entry.name).on_hover_text("Listed only; preview is unavailable for this format.")
-                        .context_menu(|ui| {
-                            if entry.kind == Kind::File { self.file_actions(ui, &path); } else { copy_path_action(ui, &path); }
-                        });
+                    ui.label(entry.name).on_hover_text("Listed only; preview is unavailable for this entry.")
+                        .context_menu(|ui| copy_path_action(ui, &path));
                 }
             });
         }
@@ -800,7 +836,9 @@ impl Probe {
                 });
                 if let Some(err) = &self.shell.folder_error { ui.label(err); }
                 if let Some(err) = &self.shell.preview_error { ui.label(err); }
-                ui.add(egui::TextEdit::singleline(&mut self.shell.search).hint_text("Filter..."));
+                if ui.add(egui::TextEdit::singleline(&mut self.shell.search).hint_text("Filter...")).changed() {
+                    self.shell.selected_files.clear();
+                }
                 let q = self.shell.search.to_lowercase();
                 let current = self.shell.folder.clone();
                 let label = current.file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| current.display().to_string());
@@ -811,6 +849,12 @@ impl Probe {
                 });
                 self.shell.name_form(ui);
                 if let Some(notice) = &self.shell.copy_notice { ui.label(notice); }
+                if !self.shell.selected_files.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} selected", self.shell.selected_files.len()));
+                        if ui.small_button("Clear selection").clicked() { self.shell.selected_files.clear(); }
+                    });
+                }
                 if ui.small_button("Refresh").clicked() { self.shell.browse(current.clone()); }
                 if let Some(job) = self.shell.pending_raster.as_ref() {
                     if job.discarded {
@@ -939,6 +983,36 @@ impl Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_target_is_group_only_when_clicked_item_is_selected() {
+        let a = PathBuf::from("a.txt");
+        let b = PathBuf::from("b.txt");
+        let c = PathBuf::from("c.txt");
+        let group = BTreeSet::from([b.clone(), a.clone()]);
+        assert_eq!(copy_targets(&group, &b), vec![a, b]);
+        assert_eq!(copy_targets(&group, &c), vec![c]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn batch_copy_reports_a_collision_and_continues_without_overwrite() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("cai-copy-batch-{}-{stamp}", std::process::id()));
+        let dest = root.join("out");
+        std::fs::create_dir_all(&dest).unwrap();
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        std::fs::write(&a, "copy").unwrap();
+        std::fs::write(&b, "next file").unwrap();
+        std::fs::write(dest.join("a.txt"), "preserve").unwrap();
+        let result = copy_batch(&[a.clone(), b], &dest);
+        let got = (std::fs::read_to_string(dest.join("a.txt")).unwrap(), std::fs::read_to_string(dest.join("b.txt")).unwrap(), std::fs::read_to_string(&a).unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!((result.copied, result.failed), (1, 1));
+        assert!(result.first_error.unwrap().contains("a.txt"));
+        assert_eq!(got, ("preserve".into(), "next file".into(), "copy".into()));
+    }
 
     #[test]
     fn normal_shell_starts_on_empty_folder_without_demo_tabs_or_fixtures() {
