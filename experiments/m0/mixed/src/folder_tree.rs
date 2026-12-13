@@ -91,8 +91,45 @@ fn validate_name(name: &str) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub(super) fn rename_file(source: &Path, name: &str) -> io::Result<PathBuf> {
+fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
+    let mut units: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if units.contains(&0) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid path")); }
+    units.push(0);
+    Ok(units)
+}
+
+#[cfg(windows)]
+pub(super) fn copy_file_into(source: &Path, destination: &Path) -> io::Result<PathBuf> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CopyFileW(existing: *const u16, new_path: *const u16, fail_if_exists: i32) -> i32;
+    }
+    if !source.is_absolute() || !std::fs::symlink_metadata(source)?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select an existing regular file"));
+    }
+    if !destination.is_absolute() || !std::fs::symlink_metadata(destination)?.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Destination must be an existing absolute directory"));
+    }
+    let name = source.file_name().and_then(|name| name.to_str()).ok_or_else(|| io::Error::other("Invalid file name"))?;
+    validate_name(name)?;
+    let target = destination.join(name);
+    let existing = wide_path(source)?;
+    let new_path = wide_path(&target)?;
+    // Atomic no-replacement decision in the OS, not an exists-then-copy check.
+    if unsafe { CopyFileW(existing.as_ptr(), new_path.as_ptr(), 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(target)
+}
+
+#[cfg(not(windows))]
+pub(super) fn copy_file_into(_: &Path, _: &Path) -> io::Result<PathBuf> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Copy is available on Windows in this build"))
+}
+
+#[cfg(windows)]
+pub(super) fn rename_file(source: &Path, name: &str) -> io::Result<PathBuf> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn MoveFileW(existing: *const u16, new_path: *const u16) -> i32;
@@ -105,12 +142,6 @@ pub(super) fn rename_file(source: &Path, name: &str) -> io::Result<PathBuf> {
     let parent = source.parent().ok_or_else(|| io::Error::other("File parent is unavailable"))?;
     let target = parent.join(name);
     if target == source { return Ok(target); }
-    fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
-        let mut units: Vec<u16> = path.as_os_str().encode_wide().collect();
-        if units.contains(&0) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid path")); }
-        units.push(0);
-        Ok(units)
-    }
     let existing = wide_path(source)?;
     let new_path = wide_path(&target)?;
     // Unlike std::fs::rename, MoveFileW must not replace an existing target.
@@ -199,6 +230,32 @@ mod tests {
         assert_eq!(std::fs::read(nested.join("occupied.txt")).unwrap(), b"original");
         assert!(!root.0.join("escape.txt").exists());
         assert_eq!(children(&nested).unwrap().len(), 4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_copy_keeps_the_source_and_refuses_file_and_folder_collisions() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!("cai-copy-{}-{unique}", std::process::id())));
+        std::fs::create_dir(&root.0).unwrap();
+        let dest = root.0.join("Đích");
+        std::fs::create_dir(&dest).unwrap();
+        let source = root.0.join("Hồ sơ.txt");
+        std::fs::write(&source, b"source bytes").unwrap();
+        assert!(copy_file_into(&source, &root.0).is_err());
+        assert!(copy_file_into(&root.0, &dest).is_err());
+        assert!(copy_file_into(&source, Path::new(".")).is_err());
+        let target = dest.join("Hồ sơ.txt");
+        std::fs::create_dir(&target).unwrap();
+        assert!(copy_file_into(&source, &dest).is_err());
+        assert!(target.is_dir());
+        std::fs::remove_dir(&target).unwrap();
+        assert_eq!(copy_file_into(&source, &dest).unwrap(), target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"source bytes");
+        std::fs::write(&target, b"destination bytes").unwrap();
+        assert!(copy_file_into(&source, &dest).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"destination bytes");
+        assert_eq!(std::fs::read(&source).unwrap(), b"source bytes");
     }
 
     #[cfg(windows)]

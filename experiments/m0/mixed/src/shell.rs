@@ -70,6 +70,9 @@ pub(super) struct Shell {
     folder_rows: HashMap<PathBuf, Result<Vec<Entry>, String>>,
     folder_error: Option<String>,
     name_form: Option<NameForm>,
+    copy_source: Option<PathBuf>,
+    pending_copy: Option<PendingCopy>,
+    copy_notice: Option<String>,
     view_ribbon: bool,
     ribbon: bool,
     full: bool,
@@ -150,6 +153,10 @@ struct PendingRaster {
 }
 
 enum NameOperation { NewFolder, NewText, Rename(PathBuf) }
+struct PendingCopy {
+    destination: PathBuf,
+    result: mpsc::Receiver<std::io::Result<PathBuf>>,
+}
 struct NameForm { parent: PathBuf, op: NameOperation, name: String, error: Option<String> }
 
 fn same_file_path(a: &Path, b: &Path) -> bool {
@@ -176,7 +183,7 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>, demo: bool) -> Self {
         let folder = if demo { base.join("fixtures") } else { base.to_path_buf() };
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None };
+        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, copy_source: None, pending_copy: None, copy_notice: None };
         out.browse(folder);
         out
     }
@@ -210,13 +217,54 @@ impl Shell {
             ui.close();
         }
     }
+    fn start_copy(&mut self, ctx: &egui::Context, destination: &Path) {
+        if self.pending_copy.is_some() { return; }
+        let Some(source) = self.copy_source.clone() else { return; };
+        let destination = destination.to_owned();
+        let worker_dest = destination.clone();
+        let (tx, result) = mpsc::channel();
+        let repaint = ctx.clone();
+        match std::thread::Builder::new().name("cai-file-copy".into()).spawn(move || {
+            let _ = tx.send(folder_tree::copy_file_into(&source, &worker_dest));
+            repaint.request_repaint();
+        }) {
+            Ok(_) => {
+                self.copy_notice = Some(format!("Copying to {}…", destination.display()));
+                self.pending_copy = Some(PendingCopy { destination, result });
+            }
+            Err(err) => self.copy_notice = Some(format!("Could not start copy: {err}")),
+        }
+    }
+    fn poll_copy(&mut self) {
+        let Some(copy) = self.pending_copy.as_ref() else { return; };
+        let result = match copy.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("Copy worker disconnected")),
+        };
+        let Some(copy) = self.pending_copy.take() else { return; };
+        self.folder_rows.remove(&copy.destination);
+        self.copy_notice = Some(match result {
+            Ok(path) => format!("Copied to {}", path.display()),
+            Err(err) => format!("Copy failed in {}: {err}", copy.destination.display()),
+        });
+    }
     fn folder_actions(&mut self, ui: &mut egui::Ui, folder: &Path) {
+        if ui.add_enabled(cfg!(windows) && self.copy_source.is_some() && self.pending_copy.is_none(), egui::Button::new("Paste Copied File")).clicked() {
+            self.start_copy(ui.ctx(), folder);
+            ui.close();
+        }
         ui.menu_button("New", |ui| self.new_actions(ui, folder));
         copy_path_action(ui, folder);
         if ui.button("Add to Favorites").clicked() { self.favorite(folder.to_owned()); ui.close(); }
     }
     fn file_actions(&mut self, ui: &mut egui::Ui, path: &Path) {
         copy_path_action(ui, path);
+        if ui.add_enabled(cfg!(windows) && self.pending_copy.is_none(), egui::Button::new("Copy File")).clicked() {
+            self.copy_source = Some(path.to_owned());
+            self.copy_notice = Some(format!("Ready to paste: {}", path.display()));
+            ui.close();
+        }
         let open = rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), path);
         let rename = ui.add_enabled(cfg!(windows) && !open, egui::Button::new("Rename…"));
         if open { rename.clone().on_disabled_hover_text("Close this document before renaming. Bundled fixtures cannot be renamed."); }
@@ -604,6 +652,7 @@ impl Shell {
 impl Probe {
     pub(super) fn shell_frame(&mut self, ui: &mut egui::Ui) {
         self.shell.poll_raster(ui.ctx(), &mut self.active, self.gpu.as_ref());
+        self.shell.poll_copy();
         let p = self.shell.theme.palette();
         if ui.input(|i| i.key_pressed(egui::Key::F11)) { self.shell.full = !self.shell.full; }
         if self.shell.full {
@@ -761,6 +810,7 @@ impl Probe {
                     ui.menu_button("+", |ui| self.shell.new_actions(ui, &current)).response.on_hover_text("New");
                 });
                 self.shell.name_form(ui);
+                if let Some(notice) = &self.shell.copy_notice { ui.label(notice); }
                 if ui.small_button("Refresh").clicked() { self.shell.browse(current.clone()); }
                 if let Some(job) = self.shell.pending_raster.as_ref() {
                     if job.discarded {
