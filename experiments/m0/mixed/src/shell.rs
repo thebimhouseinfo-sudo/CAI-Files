@@ -71,6 +71,8 @@ pub(super) struct Shell {
     folder_error: Option<String>,
     name_form: Option<NameForm>,
     selected_files: BTreeSet<PathBuf>,
+    range_anchor: Option<PathBuf>,
+    range_request: Option<PathBuf>,
     copy_sources: Vec<PathBuf>,
     cut: bool,
     pending_copy: Option<PendingCopy>,
@@ -181,6 +183,14 @@ fn copy_batch(sources: &[PathBuf], destination: &Path, cut: bool) -> CopySummary
     out
 }
 
+fn visible_file_range(visible: &[PathBuf], anchor: Option<&Path>, hit: &Path) -> Option<(BTreeSet<PathBuf>, bool)> {
+    let hit_index = visible.iter().position(|path| path.as_path() == hit)?;
+    let anchor_index = anchor.and_then(|anchor| visible.iter().position(|p| p.as_path() == anchor));
+    let from = anchor_index.unwrap_or(hit_index);
+    let span = from.min(hit_index)..=from.max(hit_index);
+    Some((visible[span].iter().cloned().collect(), anchor_index.is_some()))
+}
+
 fn copy_targets(selected: &BTreeSet<PathBuf>, hit: &Path) -> Vec<PathBuf> {
     if selected.contains(hit) { selected.iter().cloned().collect() } else { vec![hit.to_owned()] }
 }
@@ -210,14 +220,14 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>, demo: bool) -> Self {
         let folder = if demo { base.join("fixtures") } else { base.to_path_buf() };
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), copy_sources: Vec::new(), cut: false, pending_copy: None, copy_notice: None };
+        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), range_anchor: None, range_request: None, copy_sources: Vec::new(), cut: false, pending_copy: None, copy_notice: None };
         out.browse(folder);
         out
     }
     fn browse(&mut self, folder: PathBuf) -> bool {
         match folder_tree::children(&folder) {
             Ok(entries) => {
-                if self.folder != folder { self.name_form = None; self.selected_files.clear(); }
+                if self.folder != folder { self.name_form = None; self.clear_selection(); }
                 self.folder_rows.clear();
                 self.folder_rows.insert(folder.clone(), Ok(entries));
                 self.folder_error = None;
@@ -372,19 +382,40 @@ impl Shell {
             }
         }
     }
+    fn clear_selection(&mut self) {
+        self.selected_files.clear();
+        self.range_anchor = None;
+        self.range_request = None;
+    }
+
+    fn apply_range_request(&mut self, visible: &[PathBuf]) {
+        let Some(hit) = self.range_request.take() else { return; };
+        let Some((selected, used_anchor)) = visible_file_range(visible, self.range_anchor.as_deref(), &hit) else { return; };
+        self.selected_files = selected;
+        if !used_anchor { self.range_anchor = Some(hit); }
+    }
+
     fn file_row(&mut self, ui: &mut egui::Ui, path: &Path, name: String, active: bool) -> (egui::Response, bool, bool) {
         let modifiers = ui.input(|x| x.modifiers);
         let row = ui.selectable_label(active || self.selected_files.contains(path), name)
             .on_hover_text(path.display().to_string());
         if modifiers.ctrl {
-            if row.clicked() { self.selected_files.insert(path.to_owned()); }
+            if row.clicked() {
+                self.selected_files.insert(path.to_owned());
+                self.range_anchor = Some(path.to_owned());
+            }
             if row.secondary_clicked() { self.selected_files.remove(path); }
+        } else if modifiers.shift && row.clicked() {
+            self.range_request = Some(path.to_owned());
         }
         let open = row.clicked() && !modifiers.ctrl && !modifiers.shift;
-        if open { self.selected_files.clear(); }
+        if open {
+            self.selected_files.clear();
+            self.range_anchor = Some(path.to_owned());
+        }
         (row, open, !modifiers.ctrl)
     }
-    fn tree(&mut self, ui: &mut egui::Ui, folder: &Path, active: &mut usize, q: &str, depth: usize) {
+    fn tree(&mut self, ui: &mut egui::Ui, folder: &Path, active: &mut usize, q: &str, depth: usize, visible: &mut Vec<PathBuf>) {
         if depth == 32 {
             ui.weak("Enter this folder's path to browse deeper.");
             return;
@@ -401,12 +432,13 @@ impl Shell {
                 // Keep folders visible: the filter does not scan unopened subtrees.
                 let header = egui::CollapsingHeader::new(entry.name)
                     .id_salt(&path)
-                    .show(ui, |ui| self.tree(ui, &path, active, q, depth + 1));
+                    .show(ui, |ui| self.tree(ui, &path, active, q, depth + 1, visible));
                 header.header_response.on_hover_text(path.display().to_string()).context_menu(|ui| self.folder_actions(ui, &path));
                 continue;
             }
             if !entry.name.to_lowercase().contains(q) { continue; }
             let preview = (self.demo && entry.kind == Kind::File).then(|| LABELS.iter().position(|name| path == self.base.join("fixtures").join(name))).flatten();
+            if preview.is_none() && entry.kind == Kind::File { visible.push(path.clone()); }
             ui.push_id(&path, |ui| {
                 if let Some(i) = preview {
                     let row = ui.selectable_label(!self.tabs.is_empty() && *active == i, entry.name);
@@ -874,7 +906,7 @@ impl Probe {
                 if let Some(err) = &self.shell.folder_error { ui.label(err); }
                 if let Some(err) = &self.shell.preview_error { ui.label(err); }
                 if ui.add(egui::TextEdit::singleline(&mut self.shell.search).hint_text("Filter...")).changed() {
-                    self.shell.selected_files.clear();
+                    self.shell.clear_selection();
                 }
                 let q = self.shell.search.to_lowercase();
                 let current = self.shell.folder.clone();
@@ -889,7 +921,7 @@ impl Probe {
                 if !self.shell.selected_files.is_empty() {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} selected", self.shell.selected_files.len()));
-                        if ui.small_button("Clear selection").clicked() { self.shell.selected_files.clear(); }
+                        if ui.small_button("Clear selection").clicked() { self.shell.clear_selection(); }
                     });
                 }
                 if ui.small_button("Refresh").clicked() { self.shell.browse(current.clone()); }
@@ -902,7 +934,9 @@ impl Probe {
                 }
                 ui.weak("Preview: PDF, PNG, XLSX, IFC, TXT/MD and bundled fixtures");
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.shell.tree(ui, &current, &mut self.active, &q, 0);
+                    let mut visible = Vec::new();
+                    self.shell.tree(ui, &current, &mut self.active, &q, 0, &mut visible);
+                    self.shell.apply_range_request(&visible);
                 });
             });
         }
@@ -1020,6 +1054,17 @@ impl Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_range_uses_tree_order_without_hidden_rows_and_recovers_missing_anchor() {
+        let ordered = ["10.txt", "nested/99.txt", "1.txt", "last.txt"].map(PathBuf::from);
+        let expected = BTreeSet::from([ordered[0].clone(), ordered[1].clone(), ordered[2].clone()]);
+        assert_eq!(visible_file_range(&ordered, Some(&ordered[0]), &ordered[2]), Some((expected.clone(), true)));
+        assert_eq!(visible_file_range(&ordered, Some(&ordered[2]), &ordered[0]), Some((expected, true)));
+        assert_eq!(visible_file_range(&ordered, Some(Path::new("hidden.txt")), &ordered[3]),
+            Some((BTreeSet::from([ordered[3].clone()]), false)));
+        assert!(visible_file_range(&ordered, Some(&ordered[0]), Path::new("hidden.txt")).is_none());
+    }
 
     #[test]
     fn copy_target_is_group_only_when_clicked_item_is_selected() {
