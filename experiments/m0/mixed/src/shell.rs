@@ -72,6 +72,7 @@ pub(super) struct Shell {
     name_form: Option<NameForm>,
     selected_files: BTreeSet<PathBuf>,
     copy_sources: Vec<PathBuf>,
+    cut: bool,
     pending_copy: Option<PendingCopy>,
     copy_notice: Option<String>,
     view_ribbon: bool,
@@ -156,18 +157,21 @@ struct PendingRaster {
 enum NameOperation { NewFolder, NewText, Rename(PathBuf) }
 struct PendingCopy {
     destination: PathBuf,
+    moving: Vec<PathBuf>,
     result: mpsc::Receiver<CopySummary>,
 }
 #[derive(Default)]
-struct CopySummary { copied: usize, failed: usize, first_error: Option<String> }
+struct CopySummary { copied: usize, failed: Vec<PathBuf>, first_error: Option<String> }
 
-fn copy_batch(sources: &[PathBuf], destination: &Path) -> CopySummary {
+fn copy_batch(sources: &[PathBuf], destination: &Path, cut: bool) -> CopySummary {
     let mut out = CopySummary::default();
     for source in sources {
-        match folder_tree::copy_file_into(source, destination) {
+        let result = if cut { folder_tree::move_file_into(source, destination) }
+            else { folder_tree::copy_file_into(source, destination) };
+        match result {
             Ok(_) => out.copied += 1,
             Err(err) => {
-                out.failed += 1;
+                out.failed.push(source.clone());
                 if out.first_error.is_none() {
                     out.first_error = Some(format!("{}: {err}", source.display()));
                 }
@@ -206,7 +210,7 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>, demo: bool) -> Self {
         let folder = if demo { base.join("fixtures") } else { base.to_path_buf() };
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), copy_sources: Vec::new(), pending_copy: None, copy_notice: None };
+        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), copy_sources: Vec::new(), cut: false, pending_copy: None, copy_notice: None };
         out.browse(folder);
         out
     }
@@ -244,19 +248,25 @@ impl Shell {
         if self.pending_copy.is_some() { return; }
         if self.copy_sources.is_empty() { return; }
         let sources = self.copy_sources.clone();
+        let cut = self.cut;
+        if cut && sources.iter().any(|source| rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), source)) {
+            self.copy_notice = Some("Close any open or loading source before moving. Bundled files cannot be moved.".to_owned());
+            return;
+        }
+        let moving = if cut { sources.clone() } else { Vec::new() };
         let destination = destination.to_owned();
         let worker_dest = destination.clone();
         let (tx, result) = mpsc::channel();
         let repaint = ctx.clone();
         match std::thread::Builder::new().name("cai-file-copy".into()).spawn(move || {
-            let _ = tx.send(copy_batch(&sources, &worker_dest));
+            let _ = tx.send(copy_batch(&sources, &worker_dest, cut));
             repaint.request_repaint();
         }) {
             Ok(_) => {
-                self.copy_notice = Some(format!("Copying to {}…", destination.display()));
-                self.pending_copy = Some(PendingCopy { destination, result });
+                self.copy_notice = Some(format!("{} to {}…", if cut { "Moving" } else { "Copying" }, destination.display()));
+                self.pending_copy = Some(PendingCopy { destination, moving, result });
             }
-            Err(err) => self.copy_notice = Some(format!("Could not start copy: {err}")),
+            Err(err) => self.copy_notice = Some(format!("Could not start transfer: {err}")),
         }
     }
     fn poll_copy(&mut self) {
@@ -264,18 +274,26 @@ impl Shell {
         let result = match copy.result.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => CopySummary { copied: 0, failed: 0, first_error: Some("Copy worker disconnected; inspect the destination".into()) },
+            Err(mpsc::TryRecvError::Disconnected) => CopySummary { copied: 0, failed: copy.moving.clone(), first_error: Some("Transfer worker disconnected; inspect source and destination before retrying".into()) },
         };
         let Some(copy) = self.pending_copy.take() else { return; };
         self.folder_rows.remove(&copy.destination);
-        self.copy_notice = Some(match (result.failed, result.first_error) {
-            (_, None) => format!("Copied {} file(s) to {}", result.copied, copy.destination.display()),
-            (0, Some(err)) => err,
-            (failed, Some(err)) => format!("Copied {}; failed {failed}. First error: {err}", result.copied),
+        let was_move = !copy.moving.is_empty();
+        let verb = if was_move { "Moved" } else { "Copied" };
+        if was_move {
+            self.copy_sources = result.failed.clone();
+            for source in &copy.moving {
+                if let Some(parent) = source.parent() { self.folder_rows.remove(parent); }
+                if !result.failed.contains(source) { self.selected_files.remove(source); }
+            }
+        }
+        self.copy_notice = Some(match result.first_error {
+            None => format!("{verb} {} file(s) to {}", result.copied, copy.destination.display()),
+            Some(err) => format!("{verb} {}; failed {}. First error: {err}", result.copied, result.failed.len()),
         });
     }
     fn folder_actions(&mut self, ui: &mut egui::Ui, folder: &Path) {
-        if ui.add_enabled(cfg!(windows) && !self.copy_sources.is_empty() && self.pending_copy.is_none(), egui::Button::new("Paste Copied Files")).clicked() {
+        if ui.add_enabled(cfg!(windows) && !self.copy_sources.is_empty() && self.pending_copy.is_none(), egui::Button::new(if self.cut { "Paste Cut Files (Move)" } else { "Paste Copied Files" })).clicked() {
             self.start_copy(ui.ctx(), folder);
             ui.close();
         }
@@ -289,11 +307,21 @@ impl Shell {
         let label = if targets.len() > 1 { format!("Copy {} Selected Files", targets.len()) } else { "Copy File".to_owned() };
         if ui.add_enabled(cfg!(windows) && self.pending_copy.is_none(), egui::Button::new(label)).clicked() {
             self.copy_notice = Some(format!("Ready to paste {} file(s)", targets.len()));
+            self.cut = false;
+            self.copy_sources = targets.clone();
+            ui.close();
+        }
+        let can_cut = cfg!(windows) && self.pending_copy.is_none()
+            && !targets.iter().any(|source| rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), source));
+        let label = if targets.len() > 1 { format!("Cut {} Selected Files", targets.len()) } else { "Cut File".to_owned() };
+        if ui.add_enabled(can_cut, egui::Button::new(label)).clicked() {
+            self.copy_notice = Some(format!("Ready to move {} file(s) on the same volume", targets.len()));
+            self.cut = true;
             self.copy_sources = targets;
             ui.close();
         }
         let open = rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), path);
-        let rename = ui.add_enabled(cfg!(windows) && !open, egui::Button::new("Rename…"));
+        let rename = ui.add_enabled(cfg!(windows) && !open && self.pending_copy.is_none(), egui::Button::new("Rename…"));
         if open { rename.clone().on_disabled_hover_text("Close this document before renaming. Bundled fixtures cannot be renamed."); }
         if rename.clicked() {
             if let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) {
@@ -324,6 +352,10 @@ impl Shell {
         });
         if cancel { self.name_form = None; }
         else if save {
+            if self.pending_copy.is_some() && matches!(&form.op, NameOperation::Rename(_)) {
+                form.error = Some("Wait for the file transfer to finish.".into());
+                return;
+            }
             let result = match &form.op {
                 NameOperation::NewFolder => folder_tree::create_folder(&form.parent, &form.name),
                 NameOperation::NewText => folder_tree::create_text_file(&form.parent, &form.name),
@@ -411,7 +443,11 @@ impl Shell {
             });
         }
     }
+    fn source_is_moving(&self, path: &Path) -> bool {
+        self.pending_copy.as_ref().is_some_and(|job| job.moving.iter().any(|source| source == path))
+    }
     fn open_text(&mut self, active: &mut usize, path: &Path, new_tab: bool) {
+        if self.source_is_moving(path) { self.preview_error = Some("Wait for the file move to finish.".into()); return; }
         self.discard_raster();
         self.preview_error = None;
         if let Some(id) = self.documents.iter().find_map(|(id, d)| (d.path.as_path() == path).then_some(*id)) {
@@ -468,6 +504,7 @@ impl Shell {
         *active = index;
     }
     fn open_raster(&mut self, ctx: &egui::Context, active: &mut usize, path: &Path, kind: PreviewKind, new_tab: bool) {
+        if self.source_is_moving(path) { self.preview_error = Some("Wait for the file move to finish.".into()); return; }
         self.preview_error = None;
         if let Some(id) = self.documents.iter().find_map(|(id, d)| (d.path.as_path() == path).then_some(*id)) {
             self.open(active, id, new_tab);
@@ -1006,10 +1043,10 @@ mod tests {
         std::fs::write(&a, "copy").unwrap();
         std::fs::write(&b, "next file").unwrap();
         std::fs::write(dest.join("a.txt"), "preserve").unwrap();
-        let result = copy_batch(&[a.clone(), b], &dest);
+        let result = copy_batch(&[a.clone(), b], &dest, false);
         let got = (std::fs::read_to_string(dest.join("a.txt")).unwrap(), std::fs::read_to_string(dest.join("b.txt")).unwrap(), std::fs::read_to_string(&a).unwrap());
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!((result.copied, result.failed), (1, 1));
+        assert_eq!((result.copied, result.failed.len()), (1, 1));
         assert!(result.first_error.unwrap().contains("a.txt"));
         assert_eq!(got, ("preserve".into(), "next file".into(), "copy".into()));
     }

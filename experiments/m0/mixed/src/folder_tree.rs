@@ -129,6 +129,38 @@ pub(super) fn copy_file_into(_: &Path, _: &Path) -> io::Result<PathBuf> {
 }
 
 #[cfg(windows)]
+pub(super) fn move_file_into(source: &Path, directory: &Path) -> io::Result<PathBuf> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new_path: *const u16, flags: u32) -> i32;
+    }
+    if !source.is_absolute() || !std::fs::symlink_metadata(source)?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select an existing regular file"));
+    }
+    if !directory.is_absolute() || !std::fs::symlink_metadata(directory)?.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Destination must be an existing absolute directory"));
+    }
+    let name = source.file_name().and_then(|name| name.to_str()).ok_or_else(|| io::Error::other("Invalid file name"))?;
+    validate_name(name)?;
+    let target = directory.join(name);
+    if source == target {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "File is already in that folder"));
+    }
+    let from = wide_path(source)?;
+    let to = wide_path(&target)?;
+    // No REPLACE_EXISTING, COPY_ALLOWED, or delayed move. A cross-volume move fails instead of copying and deleting.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(target)
+}
+
+#[cfg(not(windows))]
+pub(super) fn move_file_into(_: &Path, _: &Path) -> io::Result<PathBuf> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Move is available on Windows in this build"))
+}
+
+#[cfg(windows)]
 pub(super) fn rename_file(source: &Path, name: &str) -> io::Result<PathBuf> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -256,6 +288,27 @@ mod tests {
         assert!(copy_file_into(&source, &dest).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"destination bytes");
         assert_eq!(std::fs::read(&source).unwrap(), b"source bytes");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_move_keeps_source_on_collision_and_transfers_only_after_success() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!("cai-move-{}-{stamp}", std::process::id())));
+        let dest = root.0.join("Đích");
+        std::fs::create_dir_all(&dest).unwrap();
+        let source = root.0.join("Hồ sơ.txt");
+        let target = dest.join("Hồ sơ.txt");
+        std::fs::write(&source, b"source").unwrap();
+        std::fs::write(&target, b"existing").unwrap();
+        assert!(move_file_into(&source, &root.0).is_err());
+        assert!(move_file_into(&source, &dest).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), b"source");
+        assert_eq!(std::fs::read(&target).unwrap(), b"existing");
+        std::fs::remove_file(&target).unwrap();
+        assert_eq!(move_file_into(&source, &dest).unwrap(), target);
+        assert!(!source.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"source");
     }
 
     #[cfg(windows)]
