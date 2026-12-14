@@ -181,9 +181,9 @@ mod tests {
 
     #[test]
     fn extracts_docx_paragraphs_tabs_unicode_and_entities_without_layout_claims() {
-        let xml = r#"<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t xml:space="preserve">Hello &amp; 世界</w:t></w:r><w:r><w:tab/><w:t>next cell</w:t></w:r></w:p><w:p><w:r><w:br/><w:t>Second</w:t></w:r></w:p></w:body></w:document>"#;
+        let xml = r#"<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t xml:space="preserve">Hello &amp; 世界</w:t></w:r><w:r><w:tab/><w:t>next cell</w:t></w:r></w:p><w:p><w:r><w:br/><w:t>Second</w:t></w:r></w:p><w:p><w:r><w:t>Tiếng Việt có dấu: ă â đ ê ô ơ ư</w:t></w:r></w:p></w:body></w:document>"#;
         let document = extract_document_xml(xml.as_bytes()).unwrap();
-        assert_eq!(document.paragraphs, ["Hello & 世界\tnext cell", "\nSecond"]);
+        assert_eq!(document.paragraphs, ["Hello & 世界\tnext cell", "\nSecond", "Tiếng Việt có dấu: ă â đ ê ô ơ ư"]);
         assert!(!document.clipped);
     }
 

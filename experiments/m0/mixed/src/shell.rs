@@ -1236,7 +1236,7 @@ impl Shell {
                         egui::vec2(ui.available_width(), ROW_HEIGHT * zoom),
                         egui::Label::new(egui::RichText::new(display).size(14.0 * zoom)
                             .background_color(if matched { egui::Color32::from_rgb(90, 75, 28) } else { egui::Color32::TRANSPARENT }))
-                            .selectable(true).truncate(),
+                            .halign(egui::Align::Min).selectable(true).truncate(),
                     ).on_hover_text(paragraph);
                     if response.clicked() || response.has_focus() { interacted = true; }
                 }

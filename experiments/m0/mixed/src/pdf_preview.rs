@@ -54,7 +54,9 @@ pub(super) fn render(path: &Path, page: u32) -> Result<PdfRaster, String> {
     let bytes = raster.join().map_err(|_| "Cannot collect PDF raster")?.map_err(|e| e.to_string())?;
     let error = diagnostic.join().map_err(|_| "Cannot collect PDF worker diagnostics")?.map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err(format!("PDF worker exited with {status}: {}", String::from_utf8_lossy(&error).lines().last().unwrap_or("no error detail")));
+        let detail = String::from_utf8_lossy(&error);
+        let detail = if detail.trim().is_empty() { "no error detail" } else { detail.trim() };
+        return Err(format!("PDF worker exited with {status}: {detail}"));
     }
     if bytes.len() as u64 > MAX_PNG { return Err("PDF raster is too large".into()); }
     let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|e| e.to_string())?.to_rgba8();
