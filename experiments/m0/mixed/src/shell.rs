@@ -1692,8 +1692,15 @@ impl Probe {
                 ui.label(RichText::new("Ready").color(p.success));
                 ui.separator(); ui.weak("Read-only preview");
                 if self.shell.pending_raster.as_ref().is_some_and(|p| !p.discarded) { ui.weak("Loading preview…"); }
-                if self.shell.preview_error.is_some() && ui.button("Preview failed — Details").clicked() {
-                    self.shell.error_details_open = true;
+                if self.shell.preview_error.is_some() {
+                    if ui.button("Preview failed — Details").clicked() {
+                        self.shell.error_details_open = true;
+                    }
+                    if ui.button("Copy error").clicked() {
+                        if let Some(error) = &self.shell.preview_error {
+                            ui.ctx().copy_text(error.clone());
+                        }
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.weak("M0 feasibility • not production"); });
             });
@@ -1973,15 +1980,17 @@ impl Probe {
                     .resizable(true)
                     .default_size(egui::vec2(640.0, 360.0))
                     .show(ui.ctx(), |ui| {
-                        ui.label("Full diagnostic output:");
+                        ui.horizontal(|ui| {
+                            ui.label("Full diagnostic output:");
+                            if ui.button("Copy details").clicked() {
+                                ui.ctx().copy_text(error.clone());
+                            }
+                        });
                         let mut details = error.clone();
                         ui.add(egui::TextEdit::multiline(&mut details)
                             .font(egui::TextStyle::Monospace)
                             .desired_width(f32::INFINITY)
                             .desired_rows(14));
-                        if ui.button("Copy details").clicked() {
-                            ui.ctx().copy_text(error.clone());
-                        }
                     });
                 self.shell.error_details_open = open;
             } else {
