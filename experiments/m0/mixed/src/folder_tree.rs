@@ -411,10 +411,8 @@ pub(super) fn rename_entry(source: &Path, name: &str) -> io::Result<PathBuf> {
     }
 
     validate_name(name)?;
-    if !source.is_absolute() || !std::fs::symlink_metadata(source)?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select an existing regular file"));
-    }
-    let parent = source.parent().ok_or_else(|| io::Error::other("File parent is unavailable"))?;
+    validate_entry(source)?;
+    let parent = source.parent().ok_or_else(|| io::Error::other("Item parent is unavailable"))?;
     let target = parent.join(name);
     if target == source { return Ok(target); }
     let existing = wide_path(source)?;
