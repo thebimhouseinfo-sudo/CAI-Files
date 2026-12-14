@@ -72,6 +72,7 @@ pub(super) struct Shell {
     name_form: Option<NameForm>,
     selected_files: BTreeSet<PathBuf>,
     range_anchor: Option<PathBuf>,
+    range_end: Option<PathBuf>,
     range_request: Option<PathBuf>,
     copy_sources: Vec<PathBuf>,
     cut: bool,
@@ -183,6 +184,8 @@ fn copy_batch(sources: &[PathBuf], destination: &Path, cut: bool) -> CopySummary
     out
 }
 
+enum SelectionKey { All, Clear, Range(isize) }
+
 fn visible_file_range(visible: &[PathBuf], anchor: Option<&Path>, hit: &Path) -> Option<(BTreeSet<PathBuf>, bool)> {
     let hit_index = visible.iter().position(|path| path.as_path() == hit)?;
     let anchor_index = anchor.and_then(|anchor| visible.iter().position(|p| p.as_path() == anchor));
@@ -220,7 +223,7 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>, demo: bool) -> Self {
         let folder = if demo { base.join("fixtures") } else { base.to_path_buf() };
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), range_anchor: None, range_request: None, copy_sources: Vec::new(), cut: false, pending_copy: None, copy_notice: None };
+        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), range_anchor: None, range_end: None, range_request: None, copy_sources: Vec::new(), cut: false, pending_copy: None, copy_notice: None };
         out.browse(folder);
         out
     }
@@ -385,6 +388,7 @@ impl Shell {
     fn clear_selection(&mut self) {
         self.selected_files.clear();
         self.range_anchor = None;
+        self.range_end = None;
         self.range_request = None;
     }
 
@@ -392,17 +396,58 @@ impl Shell {
         let Some(hit) = self.range_request.take() else { return; };
         let Some((selected, used_anchor)) = visible_file_range(visible, self.range_anchor.as_deref(), &hit) else { return; };
         self.selected_files = selected;
-        if !used_anchor { self.range_anchor = Some(hit); }
+        if !used_anchor { self.range_anchor = Some(hit.clone()); }
+        self.range_end = Some(hit);
+    }
+
+    fn selection_keys(&mut self, ui: &egui::Ui, visible: &[PathBuf], focused: Option<&Path>) {
+        let Some(focused) = focused else { return; };
+        let key = ui.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::CTRL, egui::Key::A) { Some(SelectionKey::All) }
+            else if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) { Some(SelectionKey::Clear) }
+            else if i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp) { Some(SelectionKey::Range(-1)) }
+            else if i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowDown) { Some(SelectionKey::Range(1)) }
+            else { None }
+        });
+        if let Some(key) = key {
+            self.apply_selection_key(visible, focused, key);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn apply_selection_key(&mut self, visible: &[PathBuf], focused: &Path, key: SelectionKey) {
+        if !visible.iter().any(|p| p.as_path() == focused) { return; }
+        match key {
+            SelectionKey::All => {
+                self.selected_files = visible.iter().cloned().collect();
+                self.range_anchor = Some(focused.to_owned());
+                self.range_end = Some(focused.to_owned());
+            }
+            SelectionKey::Clear => self.clear_selection(),
+            SelectionKey::Range(step) => {
+                let row_index = |path: &Path| visible.iter().position(|p| p.as_path() == path);
+                let at = self.range_end.as_deref().and_then(row_index).or_else(|| row_index(focused));
+                if let Some(next) = at.and_then(|index| index.checked_add_signed(step)).and_then(|idx| visible.get(idx)) {
+                    if self.range_anchor.as_deref().and_then(row_index).is_none() {
+                        self.range_anchor = Some(focused.to_owned());
+                    }
+                    self.range_request = Some(next.clone());
+                    self.apply_range_request(visible);
+                }
+            }
+        }
     }
 
     fn file_row(&mut self, ui: &mut egui::Ui, path: &Path, name: String, active: bool) -> (egui::Response, bool, bool) {
         let modifiers = ui.input(|x| x.modifiers);
         let row = ui.selectable_label(active || self.selected_files.contains(path), name)
             .on_hover_text(path.display().to_string());
+        if row.clicked() { row.request_focus(); }
         if modifiers.ctrl {
             if row.clicked() {
                 self.selected_files.insert(path.to_owned());
                 self.range_anchor = Some(path.to_owned());
+                self.range_end = Some(path.to_owned());
             }
             if row.secondary_clicked() { self.selected_files.remove(path); }
         } else if modifiers.shift && row.clicked() {
@@ -412,10 +457,11 @@ impl Shell {
         if open {
             self.selected_files.clear();
             self.range_anchor = Some(path.to_owned());
+            self.range_end = Some(path.to_owned());
         }
         (row, open, !modifiers.ctrl)
     }
-    fn tree(&mut self, ui: &mut egui::Ui, folder: &Path, active: &mut usize, q: &str, depth: usize, visible: &mut Vec<PathBuf>) {
+    fn tree(&mut self, ui: &mut egui::Ui, folder: &Path, active: &mut usize, q: &str, depth: usize, visible: &mut Vec<PathBuf>, focused: &mut Option<PathBuf>) {
         if depth == 32 {
             ui.weak("Enter this folder's path to browse deeper.");
             return;
@@ -432,7 +478,7 @@ impl Shell {
                 // Keep folders visible: the filter does not scan unopened subtrees.
                 let header = egui::CollapsingHeader::new(entry.name)
                     .id_salt(&path)
-                    .show(ui, |ui| self.tree(ui, &path, active, q, depth + 1, visible));
+                    .show(ui, |ui| self.tree(ui, &path, active, q, depth + 1, visible, focused));
                 header.header_response.on_hover_text(path.display().to_string()).context_menu(|ui| self.folder_actions(ui, &path));
                 continue;
             }
@@ -452,6 +498,7 @@ impl Shell {
                 } else if entry.kind == Kind::File && super::text_preview::accepts(&path) {
                     let selected = self.documents.get(active).is_some_and(|d| d.path == path);
                     let (row, open_now, menu) = self.file_row(ui, &path, entry.name, selected);
+                    if row.has_focus() { *focused = Some(path.clone()); }
                     if open_now { self.open_text(active, &path, false); }
                     if menu { row.context_menu(|ui| {
                         self.file_actions(ui, &path);
@@ -460,6 +507,7 @@ impl Shell {
                 } else if let Some(kind) = (entry.kind == Kind::File).then(|| PreviewKind::select(&path)).flatten() {
                     let selected = self.documents.get(active).is_some_and(|d| d.path == path);
                     let (row, open_now, menu) = self.file_row(ui, &path, entry.name, selected);
+                    if row.has_focus() { *focused = Some(path.clone()); }
                     if open_now { self.open_raster(ui.ctx(), active, &path, kind, false); }
                     if menu { row.context_menu(|ui| {
                         self.file_actions(ui, &path);
@@ -467,6 +515,7 @@ impl Shell {
                     }); }
                 } else if entry.kind == Kind::File {
                     let (row, _, menu) = self.file_row(ui, &path, entry.name, false);
+                    if row.has_focus() { *focused = Some(path.clone()); }
                     if menu { row.context_menu(|ui| self.file_actions(ui, &path)); }
                 } else {
                     ui.label(entry.name).on_hover_text("Listed only; preview is unavailable for this entry.")
@@ -935,8 +984,13 @@ impl Probe {
                 ui.weak("Preview: PDF, PNG, XLSX, IFC, TXT/MD and bundled fixtures");
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let mut visible = Vec::new();
-                    self.shell.tree(ui, &current, &mut self.active, &q, 0, &mut visible);
+                    let mut focused = None;
+                    self.shell.tree(ui, &current, &mut self.active, &q, 0, &mut visible, &mut focused);
                     self.shell.apply_range_request(&visible);
+                    // Ignore shortcuts while editing a file name or showing its dialog.
+                    if self.shell.name_form.is_none() {
+                        self.shell.selection_keys(ui, &visible, focused.as_deref());
+                    }
                 });
             });
         }
@@ -1054,6 +1108,27 @@ impl Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_keys_use_visible_scope_and_extend_or_shrink_from_a_stable_anchor() {
+        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None, false);
+        let visible = ["a.txt", "a/2.txt", "last.txt"].map(PathBuf::from);
+        let not_visible = Path::new("filtered.txt");
+        shell.apply_selection_key(&visible, not_visible, SelectionKey::All);
+        assert!(shell.selected_files.is_empty());
+        shell.apply_selection_key(&visible, &visible[0], SelectionKey::Range(1));
+        assert_eq!(shell.selected_files.len(), 2);
+        shell.apply_selection_key(&visible, &visible[0], SelectionKey::Range(1));
+        assert_eq!(shell.selected_files.len(), 3);
+        shell.apply_selection_key(&visible, &visible[0], SelectionKey::Range(-1));
+        assert_eq!(shell.selected_files.len(), 2);
+        assert_eq!(shell.range_anchor.as_deref(), Some(visible[0].as_path()));
+        shell.apply_selection_key(&visible, &visible[0], SelectionKey::All);
+        assert_eq!(shell.selected_files.len(), visible.len());
+        shell.apply_selection_key(&visible, &visible[0], SelectionKey::Clear);
+        assert!(shell.selected_files.is_empty());
+        assert!(shell.range_anchor.is_none());
+    }
 
     #[test]
     fn shift_range_uses_tree_order_without_hidden_rows_and_recovers_missing_anchor() {
