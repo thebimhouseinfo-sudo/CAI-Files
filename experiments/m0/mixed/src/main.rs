@@ -45,6 +45,11 @@ fn pan_delta(motion: egui::Vec2, height: f32, view_height: f32, yaw: f32, pitch:
     std::array::from_fn(|axis| scale * (-motion.x * right[axis] + motion.y * up[axis]))
 }
 
+fn orbit_pose(pose: &mut CameraPose, delta: egui::Vec2) {
+    pose.yaw -= delta.x * 0.008;
+    pose.pitch = (pose.pitch + delta.y * 0.008).clamp(-1.56, 1.56);
+}
+
 #[derive(Clone, Copy)]
 struct CameraPose {
     target: [f32; 3],
@@ -74,7 +79,7 @@ impl CameraPose {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewSnap {
     Top,
     Bottom,
@@ -235,8 +240,8 @@ fn pick_entity(view: &IfcView, camera: &td::Camera, pixel: (f32, f32)) -> Result
 
 fn ifc_view_pad_rect(viewport: egui::Rect) -> egui::Rect {
     egui::Rect::from_min_size(
-        egui::pos2(viewport.right() - 132.0, viewport.top() + 8.0),
-        egui::vec2(124.0, 102.0),
+        egui::pos2(viewport.right() - 192.0, viewport.top() + 8.0),
+        egui::vec2(184.0, 108.0),
     )
 }
 
@@ -252,7 +257,7 @@ fn show_ifc_view_pad(
         .fixed_pos(ifc_view_pad_rect(viewport).min)
         .show(context, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_min_width(116.0);
+                ui.set_min_width(164.0);
                 egui::Grid::new(("ifc-view-pad-grid", index))
                     .spacing(egui::vec2(2.0, 2.0))
                     .show(ui, |ui| {
@@ -261,7 +266,7 @@ fn show_ifc_view_pad(
                             (ViewSnap::Top, "Top"),
                             (ViewSnap::IsoTopRight, "TR"),
                         ] {
-                            if ui.add_sized([34.0, 24.0], egui::Button::new(label)).clicked() {
+                            if ui.add_sized([50.0, 28.0], egui::Button::new(label)).clicked() {
                                 snap_camera(pose, snap);
                                 changed = true;
                             }
@@ -269,10 +274,16 @@ fn show_ifc_view_pad(
                         ui.end_row();
                         for (snap, label) in [
                             (ViewSnap::Left, "Left"),
-                            (ViewSnap::FrontBack, "Front/Back"),
+                            (ViewSnap::FrontBack, "F/B"),
                             (ViewSnap::Right, "Right"),
                         ] {
-                            if ui.add_sized([34.0, 24.0], egui::Button::new(label)).clicked() {
+                            let response = ui.add_sized([50.0, 28.0], egui::Button::new(label));
+                            let response = if snap == ViewSnap::FrontBack {
+                                response.on_hover_text("Front / Back")
+                            } else {
+                                response
+                            };
+                            if response.clicked() {
                                 snap_camera(pose, snap);
                                 changed = true;
                             }
@@ -283,7 +294,7 @@ fn show_ifc_view_pad(
                             (ViewSnap::Bottom, "Bottom"),
                             (ViewSnap::IsoBottomRight, "BR"),
                         ] {
-                            if ui.add_sized([34.0, 24.0], egui::Button::new(label)).clicked() {
+                            if ui.add_sized([50.0, 28.0], egui::Button::new(label)).clicked() {
                                 snap_camera(pose, snap);
                                 changed = true;
                             }
@@ -570,9 +581,7 @@ impl Probe {
             activated = true;
         } else if response.dragged_by(egui::PointerButton::Primary)
             && ui.input(|input| input.modifiers.shift) && !over_pad {
-            let delta = response.drag_motion();
-            view.pose.yaw += delta.x * 0.008;
-            view.pose.pitch = (view.pose.pitch + delta.y * 0.008).clamp(-1.56, 1.56);
+            orbit_pose(&mut view.pose, response.drag_motion());
             activated = true;
         }
 
@@ -984,6 +993,24 @@ mod camera_tests {
         snap_camera(&mut pose, ViewSnap::Left);
         assert!((pose.yaw + std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         assert_eq!(pose.pitch, 0.0);
+    }
+
+    #[test]
+    fn view_pad_fits_within_a_regular_viewport() {
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        assert!(viewport.contains_rect(ifc_view_pad_rect(viewport)));
+    }
+
+    #[test]
+    fn horizontal_orbit_follows_revit_drag_direction() {
+        let mut pose = CameraPose::new([0.0; 3], 10.0);
+        let yaw = pose.yaw;
+        let pitch = pose.pitch;
+        orbit_pose(&mut pose, egui::vec2(25.0, 0.0));
+        assert!(pose.yaw < yaw);
+        assert_eq!(pose.pitch, pitch);
+        orbit_pose(&mut pose, egui::vec2(-25.0, 0.0));
+        assert!((pose.yaw - yaw).abs() < 1e-6);
     }
 
     #[test]

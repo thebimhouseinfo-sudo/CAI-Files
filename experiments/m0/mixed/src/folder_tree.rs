@@ -11,6 +11,25 @@ pub(super) struct Entry {
     pub kind: Kind,
 }
 
+pub(super) fn drive_roots() -> io::Result<Vec<PathBuf>> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::GetLogicalDrives;
+        let mask = unsafe { GetLogicalDrives() };
+        if mask == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((0..26_u32)
+            .filter(|letter| mask & (1_u32 << *letter) != 0)
+            .map(|letter| PathBuf::from(format!("{}:\\", char::from(b'A' + letter as u8))))
+            .collect())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(vec![PathBuf::from("/")])
+    }
+}
+
 pub(super) fn children(path: &Path) -> io::Result<Vec<Entry>> {
     if !path.is_absolute() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Enter an absolute folder path"));
@@ -433,6 +452,16 @@ pub(super) fn rename_entry(_: &Path, _: &str) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_roots_lists_mounted_windows_volumes() {
+        let roots = drive_roots().unwrap();
+        assert!(!roots.is_empty());
+        assert!(roots.iter().all(|root| root.is_absolute() && root.to_string_lossy().ends_with('\\')));
+        assert_eq!(roots.iter().collect::<std::collections::BTreeSet<_>>().len(), roots.len());
+    }
+
     struct Scratch(PathBuf);
     impl Drop for Scratch { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
     #[test]

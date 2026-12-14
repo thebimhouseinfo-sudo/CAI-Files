@@ -61,7 +61,8 @@ CAI is the common native Rust framework and final product. CAI-Files is phase on
   Load asynchronously, bound GPU/RAM cache, discard stale load results, use lightweight shaded/wireframe representation as appropriate.
   No specialist New menu item.
 - Contextual Ribbon updates on active tab.
-  Hide independently; full-screen reading hides shell chrome and restores exact prior layout/camera on exit.
+  Hide independently; full-screen mode keeps the ribbon available and omits the extra application-title header.
+  Entering/exiting full screen restores the prior workspace and camera state.
   Panels resize, collapse and hide in fixed shared shell regions; no free-form panel or document docking in Phase 1 (C01/C14).
   Right inspector is contextual: IFC opens Object Tree by default, not Properties. A Properties button on the panel and the Explorer file context-menu Properties command open file properties on demand; selected-object/markup properties remain explicitly available where meaningful.
   Switching back to Object Tree retains its state; selection alone does not switch panel mode.
