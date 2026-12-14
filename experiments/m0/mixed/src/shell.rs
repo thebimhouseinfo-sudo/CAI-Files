@@ -85,6 +85,7 @@ pub(super) struct Shell {
     demo: bool,
     raster_zoom: HashMap<usize, f32>,
     raster_turns: HashMap<usize, u8>,
+    pub(super) markup: super::markup::Markup,
     comparisons: HashMap<usize, Comparison>,
     pub(super) theme: Mode,
 }
@@ -223,7 +224,7 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>, demo: bool) -> Self {
         let folder = if demo { base.join("fixtures") } else { base.to_path_buf() };
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), range_anchor: None, range_end: None, range_request: None, copy_sources: Vec::new(), cut: false, pending_copy: None, copy_notice: None };
+        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), markup: Default::default(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), range_anchor: None, range_end: None, range_request: None, copy_sources: Vec::new(), cut: false, pending_copy: None, copy_notice: None };
         out.browse(folder);
         out
     }
@@ -593,6 +594,7 @@ impl Shell {
         }
         self.start_raster(ctx, path, kind, RasterDestination::Open { new_tab });
     }
+    pub(super) fn markup_page(&self, tab: usize) -> super::markup::Page { (tab, self.pdf_page(tab).map_or(0, |page| page.index)) }
     fn pdf_page(&self, tab: usize) -> Option<PdfPage> {
         match &self.documents.get(&tab)?.body {
             DocumentBody::Raster(PreviewKind::Pdf, _, page) => *page,
@@ -783,6 +785,7 @@ impl Shell {
                 self.documents.remove(active);
                 self.raster_zoom.remove(active);
                 self.raster_turns.remove(active);
+                self.markup.remove_tab(*active);
                 self.drop_comparisons(*active);
             }
         }
@@ -796,6 +799,7 @@ impl Shell {
             self.documents.remove(&index);
             self.raster_zoom.remove(&index);
             self.raster_turns.remove(&index);
+            self.markup.remove_tab(index);
             self.drop_comparisons(index);
             if *active == index {
                 *active = self.tabs.get(pos.saturating_sub(1)).copied().unwrap_or(0);
@@ -876,6 +880,10 @@ impl Probe {
                                 self.shell.zoom_controls(ui, self.active);
                                 ui.label("Page 1 / 1");
                                 self.shell.compare_controls(ui, self.active);
+                                if self.shell.comparison(self.active).is_none() {
+                                    let page = self.shell.markup_page(self.active);
+                                    self.shell.markup.controls(ui, page);
+                                }
                             }
                             1 => { ui.label("Equipment sheet • Read only"); }
                             2 => {
@@ -895,6 +903,10 @@ impl Probe {
                                 if self.shell.kind(self.active) == "PDF" { self.shell.pdf_navigation(ui, self.active); }
                                 else { ui.label("Image preview • Read only"); }
                                 self.shell.compare_controls(ui, self.active);
+                                if self.shell.comparison(self.active).is_none() {
+                                    let page = self.shell.markup_page(self.active);
+                                    self.shell.markup.controls(ui, page);
+                                }
                             }
                             _ if self.shell.sheet(self.active).is_some() => { ui.label("First sheet • Read only"); }
                             _ => { ui.label("UTF-8 text • Read only"); }

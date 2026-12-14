@@ -79,6 +79,7 @@ mod shell;
 mod theme;
 mod text_preview;
 mod image_preview;
+mod markup;
 mod xlsx_preview;
 mod ifc_scene;
 struct Probe {
@@ -114,14 +115,15 @@ fn paint_raster(painter: &egui::Painter, texture: egui::TextureId, rect: egui::R
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn show_raster(ui: &mut egui::Ui, texture: egui::TextureId, native: egui::Vec2, zoom: f32, turns: u8) -> bool {
+fn show_raster(ui: &mut egui::Ui, texture: egui::TextureId, native: egui::Vec2, zoom: f32, turns: u8, markup: &mut markup::Markup, page: markup::Page, active: bool) -> bool {
     let extent = raster_extent(native, turns);
     let available = ui.available_size().max(egui::vec2(1.0, 1.0));
     let scale = (available.x / extent.x).min(available.y / extent.y).min(1.0) * zoom;
     egui::ScrollArea::both().show(ui, |ui| {
         let (rect, response) = ui.allocate_exact_size(extent * scale, egui::Sense::click());
         paint_raster(ui.painter(), texture, rect, turns, 255);
-        response.clicked()
+        let marked = markup.overlay(ui, &response, rect, turns, page, active);
+        response.clicked() && !marked
     }).inner
 }
 
@@ -221,7 +223,10 @@ impl Probe {
                 return;
             }
         }
-        if show_raster(ui, primary.0, primary.1, zoom, turns) { self.shell.activate(&mut self.active, index); }
+        let page = self.shell.markup_page(index);
+        if show_raster(ui, primary.0, primary.1, zoom, turns, &mut self.shell.markup, page, self.active == index) {
+            self.shell.activate(&mut self.active, index);
+        }
     }
 
     fn pane(&mut self, ui: &mut egui::Ui, index: usize, size: egui::Vec2) {
