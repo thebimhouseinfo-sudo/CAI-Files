@@ -71,6 +71,7 @@ pub(super) struct Shell {
     folder: PathBuf,
     folder_rows: HashMap<PathBuf, Result<Vec<Entry>, String>>,
     folder_error: Option<String>,
+    error_details_open: bool,
     name_form: Option<NameForm>,
     selected_files: BTreeSet<PathBuf>,
     range_anchor: Option<PathBuf>,
@@ -392,7 +393,7 @@ impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>, demo: bool) -> Self {
         let folder = if demo { base.join("fixtures") } else { base.to_path_buf() };
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, favorite_paths, pin: None, selected_folder: None, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), range_anchor: None, range_end: None, range_request: None, copy_sources: Vec::new(), cut: false, pending_copy: None, pending_delete: None, operation_notice: None, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_fit: HashMap::new(), raster_pan: HashMap::new(), raster_turns: HashMap::new(), markup: Default::default(), comparisons: HashMap::new(), theme };
+        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, favorite_paths, pin: None, selected_folder: None, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, error_details_open: false, name_form: None, selected_files: BTreeSet::new(), range_anchor: None, range_end: None, range_request: None, copy_sources: Vec::new(), cut: false, pending_copy: None, pending_delete: None, operation_notice: None, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_fit: HashMap::new(), raster_pan: HashMap::new(), raster_turns: HashMap::new(), markup: Default::default(), comparisons: HashMap::new(), theme };
         out.browse(folder);
         out
     }
@@ -1691,7 +1692,9 @@ impl Probe {
                 ui.label(RichText::new("Ready").color(p.success));
                 ui.separator(); ui.weak("Read-only preview");
                 if self.shell.pending_raster.as_ref().is_some_and(|p| !p.discarded) { ui.weak("Loading preview…"); }
-                if let Some(err) = &self.shell.preview_error { ui.label("Preview failed").on_hover_text(err); }
+                if self.shell.preview_error.is_some() && ui.button("Preview failed — Details").clicked() {
+                    self.shell.error_details_open = true;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.weak("M0 feasibility • not production"); });
             });
         });
@@ -1962,6 +1965,29 @@ impl Probe {
             });
         }
         self.workspace(ui, !self.shell.full);
+        if self.shell.error_details_open {
+            if let Some(error) = self.shell.preview_error.clone() {
+                let mut open = true;
+                egui::Window::new("Preview error details")
+                    .open(&mut open)
+                    .resizable(true)
+                    .default_size(egui::vec2(640.0, 360.0))
+                    .show(ui.ctx(), |ui| {
+                        ui.label("Full diagnostic output:");
+                        let mut details = error.clone();
+                        ui.add(egui::TextEdit::multiline(&mut details)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(14));
+                        if ui.button("Copy details").clicked() {
+                            ui.ctx().copy_text(error.clone());
+                        }
+                    });
+                self.shell.error_details_open = open;
+            } else {
+                self.shell.error_details_open = false;
+            }
+        }
     }
 
     fn workspace(&mut self, ui: &mut egui::Ui, chrome: bool) {
