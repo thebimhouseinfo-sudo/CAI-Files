@@ -129,7 +129,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $before=(Get-FileHash $p).Hash
           $result= & .\bundle\cai-m0-mixed.exe --xlsx-preview-check $p
-          if ($LASTEXITCODE -ne 0 -or $result -ne 'sheet=Drawing list first=MEP-104 rows=1 clipped=true') { throw "Unexpected XLSX preview result: $result" }
+          if ($LASTEXITCODE -ne 0 -or $result -ne 'sheet=Drawing list sheets=1 first=MEP-104 rows=201 clipped=false') { throw "Unexpected XLSX preview result: $result" }
           if ((Get-FileHash $p).Hash -ne $before) { throw 'Workbook changed' }
           Write-Host $result
       - name: Verify selected IFC converts into the mixed viewer CPU model
