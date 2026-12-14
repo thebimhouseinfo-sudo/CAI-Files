@@ -1,60 +1,186 @@
-//! Bounded, read-only first-sheet Excel preview. No macros, evaluation or network.
+//! Bounded, read-only Excel workbook preview. No macros, evaluation or network.
 use calamine::{Reader, Xlsx};
-use std::{fs, io::{Cursor, Read}, path::Path};
+use std::{
+    fs,
+    io::{Cursor, Read},
+    path::Path,
+};
 type PreviewResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 const MAX_INPUT: u64 = 16 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
-const ROWS: usize = 200;
-const COLS: usize = 40;
-const MAX_CELL_CHARS: usize = 512;
+const MAX_SHEETS: usize = 64;
+const MAX_ROWS: usize = 10_000;
+const MAX_COLS: usize = 128;
+const MAX_CELLS: usize = 50_000;
+const MAX_CELL_CHARS: usize = 256;
+
+pub(super) struct Workbook {
+    pub sheets: Vec<Sheet>,
+    pub clipped: bool,
+}
 
 pub(super) struct Sheet {
     pub name: String,
     pub rows: Vec<Vec<String>>,
+    pub columns: usize,
     pub clipped: bool,
 }
 
-pub(super) fn accepts(path: &Path) -> bool {
-    path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("xlsx"))
+impl Sheet {
+    pub fn cell(&self, row: usize, column: usize) -> &str {
+        self.rows
+            .get(row)
+            .and_then(|cells| cells.get(column))
+            .map_or("", String::as_str)
+    }
 }
 
-pub(super) fn load(path: &Path) -> Result<Sheet, String> {
-    let load = || -> PreviewResult<Sheet> {
+pub(super) fn accepts(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("xlsx"))
+}
+
+pub(super) fn load(path: &Path) -> Result<Workbook, String> {
+    let load = || -> PreviewResult<Workbook> {
         if !accepts(path) || !fs::symlink_metadata(path)?.is_file() {
             return Err("Select a regular XLSX file".into());
         }
         let mut bytes = Vec::new();
-        fs::File::open(path)?.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_INPUT { return Err("Workbook exceeds the 16 MiB preview size limit".into()); }
-        let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice()))?;
-        if archive.len() > MAX_ENTRIES { return Err("Workbook contains too many archive entries".into()); }
-        let mut expanded = 0_u64;
-        for index in 0..archive.len() {
-            expanded = expanded.saturating_add(archive.by_index(index)?.size());
-            if expanded > MAX_EXPANDED { return Err("Workbook exceeds the declared archive size limit for preview".into()); }
+        fs::File::open(path)?
+            .take(MAX_INPUT + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_INPUT {
+            return Err("Workbook exceeds the 16 MiB preview size limit".into());
         }
-        drop(archive);
-        let mut book = Xlsx::new(Cursor::new(bytes))?;
-        let name = book.sheet_names().into_iter().next().ok_or("Workbook has no sheet")?;
-        let mut cells = book.worksheet_cells_reader(&name)?;
-        let mut rows: Vec<Vec<String>> = Vec::new();
-        let mut clipped = false;
-        while let Some(cell) = cells.next_cell()? {
-            let (r, c) = cell.get_position();
-            let (r, c) = (r as usize, c as usize);
-            if r >= ROWS || c >= COLS { clipped = true; continue; }
-            rows.resize_with(rows.len().max(r+1), Vec::new);
-            let row = &mut rows[r];
-            row.resize_with(row.len().max(c+1), String::new);
-            let value = calamine::Data::from((*cell.get_value()).clone()).to_string();
-            let mut chars = value.chars();
-            let visible = chars.by_ref().take(MAX_CELL_CHARS).collect::<String>();
-            if chars.next().is_some() { clipped = true; }
-            row[c] = visible;
-        }
-        Ok(Sheet { name, rows, clipped })
+        parse(&bytes)
     };
     load().map_err(|e| e.to_string())
+}
+
+fn parse(bytes: &[u8]) -> PreviewResult<Workbook> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err("Workbook contains too many archive entries".into());
+    }
+    let mut expanded = 0_u64;
+    for index in 0..archive.len() {
+        expanded = expanded.saturating_add(archive.by_index(index)?.size());
+        if expanded > MAX_EXPANDED {
+            return Err("Workbook exceeds the declared archive size limit for preview".into());
+        }
+    }
+    drop(archive);
+
+    let mut book = Xlsx::new(Cursor::new(bytes))?;
+    let names = book.sheet_names();
+    if names.is_empty() {
+        return Err("Workbook has no sheet".into());
+    }
+    let sheet_count = names.len();
+    let mut workbook = Workbook {
+        sheets: Vec::new(),
+        clipped: sheet_count > MAX_SHEETS,
+    };
+    let mut cells_read = 0;
+    for (sheet_index, name) in names.into_iter().take(MAX_SHEETS).enumerate() {
+        let mut cells = book.worksheet_cells_reader(&name)?;
+        let mut sheet = Sheet {
+            name,
+            rows: Vec::new(),
+            columns: 0,
+            clipped: false,
+        };
+        while let Some(cell) = cells.next_cell()? {
+            if cells_read == MAX_CELLS {
+                sheet.clipped = true;
+                workbook.clipped = true;
+                break;
+            }
+            cells_read += 1;
+            let (row, column) = cell.get_position();
+            let (row, column) = (row as usize, column as usize);
+            if row >= MAX_ROWS || column >= MAX_COLS {
+                sheet.clipped = true;
+                workbook.clipped = true;
+                continue;
+            }
+            sheet
+                .rows
+                .resize_with(sheet.rows.len().max(row + 1), Vec::new);
+            let cells = &mut sheet.rows[row];
+            cells.resize_with(cells.len().max(column + 1), String::new);
+            let value = calamine::Data::from((*cell.get_value()).clone()).to_string();
+            let mut chars = value.chars();
+            cells[column] = chars.by_ref().take(MAX_CELL_CHARS).collect();
+            sheet.columns = sheet.columns.max(column + 1);
+            if chars.next().is_some() {
+                sheet.clipped = true;
+                workbook.clipped = true;
+            }
+        }
+        workbook.sheets.push(sheet);
+        if cells_read == MAX_CELLS && sheet_index + 1 < sheet_count {
+            workbook.clipped = true;
+            break;
+        }
+    }
+    Ok(workbook)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zip::write::SimpleFileOptions;
+
+    fn workbook_bytes() -> Vec<u8> {
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default();
+        let parts = [
+            (
+                "[Content_Types].xml",
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#,
+            ),
+            (
+                "_rels/.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="First" sheetId="1" r:id="rId1"/><sheet name="Second" sheetId="2" r:id="rId2"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Heading</t></is></c><c r="C2"><v>123</v></c><c r="D2"><f>SUM(1,2)</f><v>3</v></c></row></sheetData></worksheet>"#,
+            ),
+            (
+                "xl/worksheets/sheet2.xml",
+                r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="B1" t="inlineStr"><is><t>Second sheet</t></is></c></row></sheetData></worksheet>"#,
+            ),
+        ];
+        for (path, contents) in parts {
+            archive.start_file(path, options).unwrap();
+            std::io::Write::write_all(&mut archive, contents.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn loads_every_sheet_and_keeps_sparse_cell_coordinates() {
+        let workbook = parse(&workbook_bytes()).unwrap();
+        assert_eq!(workbook.sheets.len(), 2);
+        assert_eq!(workbook.sheets[0].name, "First");
+        assert_eq!(workbook.sheets[0].cell(0, 0), "Heading");
+        assert_eq!(workbook.sheets[0].cell(1, 2), "123");
+        assert_eq!(workbook.sheets[0].cell(1, 3), "3");
+        assert_eq!(workbook.sheets[0].cell(1, 1), "");
+        assert_eq!(workbook.sheets[1].cell(0, 1), "Second sheet");
+        assert!(!workbook.clipped);
+    }
 }

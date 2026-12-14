@@ -65,6 +65,7 @@ pub(super) struct Shell {
     inspector: bool,
     favorites: bool,
     pub(super) favorite_paths: Vec<PathBuf>,
+    pin: Option<PinState>,
     folder_text: String,
     folder: PathBuf,
     folder_rows: HashMap<PathBuf, Result<Vec<Entry>, String>>,
@@ -77,24 +78,30 @@ pub(super) struct Shell {
     copy_sources: Vec<PathBuf>,
     cut: bool,
     pending_copy: Option<PendingCopy>,
-    copy_notice: Option<String>,
+    pending_delete: Option<PendingDelete>,
+    operation_notice: Option<String>,
     view_ribbon: bool,
     ribbon: bool,
     full: bool,
     properties: bool,
     demo: bool,
     raster_zoom: HashMap<usize, f32>,
+    raster_fit: HashMap<usize, RasterFit>,
+    raster_pan: HashMap<usize, egui::Vec2>,
     raster_turns: HashMap<usize, u8>,
     pub(super) markup: super::markup::Markup,
     comparisons: HashMap<usize, Comparison>,
     pub(super) theme: Mode,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PreviewKind { Pdf, Png, Xlsx, Ifc }
+enum PreviewKind { Pdf, Image, Xlsx, Docx, Ifc }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum RasterFit { #[default] Page, Width }
 impl PreviewKind {
     fn select(path: &Path) -> Option<Self> {
         if super::pdf_worker::accepts(path) { Some(Self::Pdf) }
-        else if super::image_preview::accepts(path) { Some(Self::Png) }
+        else if super::image_preview::accepts(path) { Some(Self::Image) }
+        else if super::docx_preview::accepts(path) { Some(Self::Docx) }
         else if super::xlsx_preview::accepts(path) { Some(Self::Xlsx) }
         else if path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("ifc")) {
             Some(Self::Ifc)
@@ -106,14 +113,15 @@ impl PreviewKind {
                 let r = super::pdf_preview::render(path, page)?;
                 Ok(Decoded::Raster(RenderedRaster { image: r.image, pages: Some(r.pages) }))
             }
-            Self::Png => super::image_preview::raster(path).map(|image| Decoded::Raster(RenderedRaster { image, pages: None })),
-            Self::Xlsx => super::xlsx_preview::load(path).map(Decoded::Sheet),
+            Self::Image => super::image_preview::raster(path).map(|image| Decoded::Raster(RenderedRaster { image, pages: None })),
+            Self::Xlsx => super::xlsx_preview::load(path).map(Decoded::Workbook),
+            Self::Docx => super::docx_preview::load(path).map(Decoded::Docx),
             Self::Ifc => super::ifc_scene::load(path).map(Decoded::Ifc).map_err(|err| err.to_string()),
         }
     }
-    fn label(self) -> &'static str { match self { Self::Pdf => "PDF", Self::Png => "PNG", Self::Xlsx => "Excel", Self::Ifc => "IFC" } }
+    fn label(self) -> &'static str { match self { Self::Pdf => "PDF", Self::Image => "Image", Self::Xlsx => "Excel", Self::Docx => "Word (DOCX)", Self::Ifc => "IFC" } }
 }
-enum Decoded { Raster(RenderedRaster), Sheet(super::xlsx_preview::Sheet), Ifc(super::ifc_scene::IfcScene) }
+enum Decoded { Raster(RenderedRaster), Workbook(super::xlsx_preview::Workbook), Docx(super::docx_preview::Document), Ifc(super::ifc_scene::IfcScene) }
 struct RenderedRaster { image: image::RgbaImage, pages: Option<u32> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PdfPage { index: u32, count: u32 }
@@ -123,6 +131,42 @@ fn pdf_page_number(value: &str, count: u32) -> Option<u32> {
     if !value.bytes().all(|c| c.is_ascii_digit()) { return None; }
     value.parse::<u32>().ok()?.checked_sub(1).filter(|&index| index < count)
 }
+
+fn spreadsheet_column_name(mut index: usize) -> String {
+    let mut name = String::new();
+    loop {
+        name.insert(0, char::from(b'A' + (index % 26) as u8));
+        if index < 26 { break; }
+        index = index / 26 - 1;
+    }
+    name
+}
+
+fn selection_tsv(sheet: &super::xlsx_preview::Sheet, selection: CellRange) -> Result<String, &'static str> {
+    const MAX_CELLS: usize = 100_000;
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    let (top, left, bottom, right) = selection.bounds();
+    let cell_count = (bottom - top + 1).checked_mul(right - left + 1).ok_or("Selection is too large to copy")?;
+    if cell_count > MAX_CELLS { return Err("Selection is too large to copy"); }
+    let mut output = String::new();
+    for row in top..=bottom {
+        if row != top { output.push_str("\r\n"); }
+        for column in left..=right {
+            if column != left { output.push('\t'); }
+            let value = sheet.cell(row, column);
+            if value.chars().any(|character| matches!(character, '\t' | '\r' | '\n' | '"')) {
+                output.push('"');
+                output.push_str(&value.replace('"', "\"\""));
+                output.push('"');
+            } else {
+                output.push_str(value);
+            }
+            if output.len() > MAX_BYTES { return Err("Selection is too large to copy"); }
+        }
+    }
+    Ok(output)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Comparison {
     pub(super) other: usize,
@@ -141,12 +185,84 @@ impl Comparison {
             self.offsets[top] += delta / scale;
         }
     }
-    fn rotate_alignment(&mut self) {
-        self.offsets = self.offsets.map(|v| egui::vec2(-v.y, v.x));
+    fn rotate_alignment(&mut self, clockwise: bool) {
+        self.offsets = self.offsets.map(|v| if clockwise { egui::vec2(-v.y, v.x) } else { egui::vec2(v.y, -v.x) });
     }
 }
 
-enum DocumentBody { Text(String), Raster(PreviewKind, egui::TextureHandle, Option<PdfPage>), Sheet(super::xlsx_preview::Sheet), Ifc(super::IfcView) }
+enum DocumentBody {
+    Text(String),
+    Raster(PreviewKind, egui::TextureHandle, Option<PdfPage>),
+    Workbook(ExcelSession),
+    Docx(DocxSession),
+    Ifc(super::IfcView),
+}
+
+struct ExcelSession {
+    workbook: super::xlsx_preview::Workbook,
+    active_sheet: usize,
+    views: Vec<ExcelSheetView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CellRange {
+    anchor: (usize, usize),
+    end: (usize, usize),
+}
+
+impl CellRange {
+    fn new(anchor: (usize, usize), end: (usize, usize)) -> Self { Self { anchor, end } }
+    fn bounds(self) -> (usize, usize, usize, usize) {
+        (self.anchor.0.min(self.end.0), self.anchor.1.min(self.end.1),
+         self.anchor.0.max(self.end.0), self.anchor.1.max(self.end.1))
+    }
+    fn contains(self, row: usize, column: usize) -> bool {
+        let (top, left, bottom, right) = self.bounds();
+        (top..=bottom).contains(&row) && (left..=right).contains(&column)
+    }
+}
+
+struct ExcelSheetView {
+    selection: Option<CellRange>,
+    filter: String,
+    matching_rows: Option<Vec<usize>>,
+    hidden_rows: BTreeSet<usize>,
+    hidden_columns: BTreeSet<usize>,
+    zoom: f32,
+}
+
+impl Default for ExcelSheetView {
+    fn default() -> Self {
+        Self {
+            selection: None,
+            filter: String::new(),
+            matching_rows: None,
+            hidden_rows: BTreeSet::new(),
+            hidden_columns: BTreeSet::new(),
+            zoom: 1.0,
+        }
+    }
+}
+
+impl ExcelSession {
+    fn new(workbook: super::xlsx_preview::Workbook) -> Self {
+        let views = (0..workbook.sheets.len()).map(|_| ExcelSheetView::default()).collect();
+        Self { workbook, active_sheet: 0, views }
+    }
+}
+
+struct DocxSession {
+    document: super::docx_preview::Document,
+    search: String,
+    matching_paragraphs: Option<Vec<usize>>,
+    zoom: f32,
+}
+
+impl DocxSession {
+    fn new(document: super::docx_preview::Document) -> Self {
+        Self { document, search: String::new(), matching_paragraphs: None, zoom: 1.0 }
+    }
+}
 #[derive(Clone, Copy)]
 enum RasterDestination { Open { new_tab: bool }, Page { tab: usize, index: u32 } }
 struct Document { path: PathBuf, body: DocumentBody }
@@ -161,28 +277,34 @@ struct PendingRaster {
 enum NameOperation { NewFolder, NewText, Rename(PathBuf) }
 struct PendingCopy {
     destination: PathBuf,
+    sources: Vec<PathBuf>,
     moving: Vec<PathBuf>,
     result: mpsc::Receiver<CopySummary>,
 }
+struct PendingDelete {
+    sources: Vec<PathBuf>,
+    result: mpsc::Receiver<std::io::Result<folder_tree::DeleteOutcome>>,
+}
 #[derive(Default)]
-struct CopySummary { copied: usize, failed: Vec<PathBuf>, first_error: Option<String> }
+struct CopySummary { copied: usize, first_error: Option<String>, aborted: bool, unconfirmed: usize }
 
 fn copy_batch(sources: &[PathBuf], destination: &Path, cut: bool) -> CopySummary {
-    let mut out = CopySummary::default();
-    for source in sources {
-        let result = if cut { folder_tree::move_file_into(source, destination) }
-            else { folder_tree::copy_file_into(source, destination) };
-        match result {
-            Ok(_) => out.copied += 1,
-            Err(err) => {
-                out.failed.push(source.clone());
-                if out.first_error.is_none() {
-                    out.first_error = Some(format!("{}: {err}", source.display()));
-                }
-            }
-        }
+    match folder_tree::transfer_entries(sources, destination, cut) {
+        Ok(outcome) if outcome.aborted => CopySummary {
+            aborted: true,
+            ..Default::default()
+        },
+        Ok(outcome) => CopySummary {
+            copied: sources.len().saturating_sub(outcome.unconfirmed),
+            aborted: outcome.aborted,
+            unconfirmed: outcome.unconfirmed,
+            ..Default::default()
+        },
+        Err(err) => CopySummary {
+            first_error: Some(err.to_string()),
+            ..Default::default()
+        },
     }
-    out
 }
 
 enum SelectionKey { All, Clear, Range(isize) }
@@ -207,10 +329,18 @@ fn same_file_path(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn contains_path(parent: &Path, child: &Path) -> bool {
+    match (std::fs::canonicalize(parent), std::fs::canonicalize(child)) {
+        (Ok(parent), Ok(child)) => child.starts_with(parent),
+        _ => false,
+    }
+}
+
 fn rename_blocked(base: &Path, documents: &HashMap<usize, Document>, pending: Option<&PendingRaster>, path: &Path) -> bool {
-    LABELS.iter().any(|label| same_file_path(&base.join("fixtures").join(label), path))
-        || documents.values().any(|doc| same_file_path(&doc.path, path))
-        || pending.is_some_and(|job| same_file_path(&job.path, path))
+    let affects = |protected: &Path| same_file_path(path, protected) || contains_path(path, protected);
+    LABELS.iter().any(|label| affects(&base.join("fixtures").join(label)))
+        || documents.values().any(|doc| affects(&doc.path))
+        || pending.is_some_and(|job| affects(&job.path))
 }
 
 fn copy_path_action(ui: &mut egui::Ui, path: &Path) {
@@ -220,11 +350,20 @@ fn copy_path_action(ui: &mut egui::Ui, path: &Path) {
     }
 }
 
+struct PinState {
+    root: PathBuf,
+    restore_folder: PathBuf,
+    restore_selection: BTreeSet<PathBuf>,
+    restore_anchor: Option<PathBuf>,
+    restore_end: Option<PathBuf>,
+    restore_request: Option<PathBuf>,
+}
+
 impl Shell {
     pub(super) fn new(base: &Path, theme: Mode, saved_favorites: Option<String>, demo: bool) -> Self {
         let folder = if demo { base.join("fixtures") } else { base.to_path_buf() };
         let favorite_paths = saved_favorites.unwrap_or_default().lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
-        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_turns: HashMap::new(), markup: Default::default(), comparisons: HashMap::new(), theme, favorite_paths, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), range_anchor: None, range_end: None, range_request: None, copy_sources: Vec::new(), cut: false, pending_copy: None, copy_notice: None };
+        let mut out = Self { base: base.to_path_buf(), demo, tabs: if demo { vec![0] } else { Vec::new() }, documents: HashMap::new(), next_document: LABELS.len(), preview_error: None, pending_raster: None, search: String::new(), nav: true, inspector: true, favorites: false, favorite_paths, pin: None, folder_text: folder.to_string_lossy().into_owned(), folder: folder.clone(), folder_rows: HashMap::new(), folder_error: None, name_form: None, selected_files: BTreeSet::new(), range_anchor: None, range_end: None, range_request: None, copy_sources: Vec::new(), cut: false, pending_copy: None, pending_delete: None, operation_notice: None, view_ribbon: false, ribbon: true, full: false, properties: false, raster_zoom: HashMap::new(), raster_fit: HashMap::new(), raster_pan: HashMap::new(), raster_turns: HashMap::new(), markup: Default::default(), comparisons: HashMap::new(), theme };
         out.browse(folder);
         out
     }
@@ -234,6 +373,7 @@ impl Shell {
                 if self.folder != folder { self.name_form = None; self.clear_selection(); }
                 self.folder_rows.clear();
                 self.folder_rows.insert(folder.clone(), Ok(entries));
+                self.pin = None;
                 self.folder_error = None;
                 self.folder_text = folder.to_string_lossy().into_owned();
                 self.folder = folder;
@@ -258,29 +398,49 @@ impl Shell {
             ui.close();
         }
     }
+    fn path_is_protected(&self, path: &Path) -> bool {
+        rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), path)
+            || (std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) && contains_path(path, &self.folder))
+    }
+    fn invalidate_path_cache(&mut self, path: &Path) {
+        self.folder_rows.retain(|cached, _| !cached.starts_with(path));
+        if let Some(parent) = path.parent() { self.folder_rows.remove(parent); }
+    }
+    fn remap_folder_paths(&mut self, old: &Path, new: &Path) {
+        for favorite in &mut self.favorite_paths {
+            if let Ok(relative) = favorite.strip_prefix(old) {
+                *favorite = new.join(relative);
+            }
+        }
+        if let Ok(relative) = self.folder.strip_prefix(old) {
+            self.folder = new.join(relative);
+            self.folder_text = self.folder.to_string_lossy().into_owned();
+        }
+    }
     fn start_copy(&mut self, ctx: &egui::Context, destination: &Path) {
-        if self.pending_copy.is_some() { return; }
+        if self.pending_copy.is_some() || self.pending_delete.is_some() { return; }
         if self.copy_sources.is_empty() { return; }
         let sources = self.copy_sources.clone();
         let cut = self.cut;
-        if cut && sources.iter().any(|source| rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), source)) {
-            self.copy_notice = Some("Close any open or loading source before moving. Bundled files cannot be moved.".to_owned());
+        if cut && sources.iter().any(|source| self.path_is_protected(source)) {
+            self.operation_notice = Some("Close open/loading documents and leave the current folder before moving protected items.".to_owned());
             return;
         }
         let moving = if cut { sources.clone() } else { Vec::new() };
         let destination = destination.to_owned();
         let worker_dest = destination.clone();
+        let worker_sources = sources.clone();
         let (tx, result) = mpsc::channel();
         let repaint = ctx.clone();
         match std::thread::Builder::new().name("cai-file-copy".into()).spawn(move || {
-            let _ = tx.send(copy_batch(&sources, &worker_dest, cut));
+            let _ = tx.send(copy_batch(&worker_sources, &worker_dest, cut));
             repaint.request_repaint();
         }) {
             Ok(_) => {
-                self.copy_notice = Some(format!("{} to {}…", if cut { "Moving" } else { "Copying" }, destination.display()));
-                self.pending_copy = Some(PendingCopy { destination, moving, result });
+                self.operation_notice = Some(format!("{} to {}…", if cut { "Moving" } else { "Copying" }, destination.display()));
+                self.pending_copy = Some(PendingCopy { destination, sources, moving, result });
             }
-            Err(err) => self.copy_notice = Some(format!("Could not start transfer: {err}")),
+            Err(err) => self.operation_notice = Some(format!("Could not start transfer: {err}")),
         }
     }
     fn poll_copy(&mut self) {
@@ -288,54 +448,208 @@ impl Shell {
         let result = match copy.result.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => CopySummary { copied: 0, failed: copy.moving.clone(), first_error: Some("Transfer worker disconnected; inspect source and destination before retrying".into()) },
+            Err(mpsc::TryRecvError::Disconnected) => CopySummary { copied: 0, first_error: Some("Transfer worker disconnected; inspect source and destination before retrying".into()), aborted: false, unconfirmed: 0 },
         };
         let Some(copy) = self.pending_copy.take() else { return; };
         self.folder_rows.remove(&copy.destination);
         let was_move = !copy.moving.is_empty();
         let verb = if was_move { "Moved" } else { "Copied" };
         if was_move {
-            self.copy_sources = result.failed.clone();
             for source in &copy.moving {
-                if let Some(parent) = source.parent() { self.folder_rows.remove(parent); }
-                if !result.failed.contains(source) { self.selected_files.remove(source); }
+                self.invalidate_path_cache(source);
             }
         }
-        self.copy_notice = Some(match result.first_error {
-            None => format!("{verb} {} file(s) to {}", result.copied, copy.destination.display()),
-            Some(err) => format!("{verb} {}; failed {}. First error: {err}", result.copied, result.failed.len()),
+        if was_move && result.first_error.is_none() && !result.aborted && result.unconfirmed == 0 {
+            self.copy_sources.clear();
+            for source in &copy.moving {
+                if let Some(name) = source.file_name() {
+                    self.remap_folder_paths(source, &copy.destination.join(name));
+                }
+                self.selected_files.remove(source);
+            }
+        } else if was_move {
+            self.copy_sources = copy.sources.clone();
+        }
+        self.operation_notice = Some(if result.aborted {
+            self.copy_sources = copy.sources.clone();
+            format!("{verb} operation canceled; check the destination and source before retrying.")
+        } else if let Some(error) = result.first_error {
+            format!("{verb} failed: {error}")
+        } else if result.unconfirmed > 0 {
+            self.copy_sources = copy.sources.clone();
+            format!("{verb} operation could not confirm {} item(s). Check the source and destination before retrying.", result.unconfirmed)
+        } else {
+            format!("{verb} {} item(s) to {}", result.copied, copy.destination.display())
         });
     }
-    fn folder_actions(&mut self, ui: &mut egui::Ui, folder: &Path) {
-        if ui.add_enabled(cfg!(windows) && !self.copy_sources.is_empty() && self.pending_copy.is_none(), egui::Button::new(if self.cut { "Paste Cut Files (Move)" } else { "Paste Copied Files" })).clicked() {
+    fn start_delete(&mut self, ctx: &egui::Context, sources: Vec<PathBuf>) {
+        if self.pending_copy.is_some() || self.pending_delete.is_some() || sources.is_empty() { return; }
+        if sources.iter().any(|source| self.path_is_protected(source)) {
+            self.operation_notice = Some("Close open/loading documents and leave the current folder before deleting protected items.".to_owned());
+            return;
+        }
+        let worker_sources = sources.clone();
+        let (tx, result) = mpsc::channel();
+        let repaint = ctx.clone();
+        match std::thread::Builder::new().name("cai-file-delete".into()).spawn(move || {
+            let _ = tx.send(folder_tree::delete_entries_to_recycle_bin(&worker_sources));
+            repaint.request_repaint();
+        }) {
+            Ok(_) => {
+                self.operation_notice = Some(format!("Moving {} item(s) to Recycle Bin…", sources.len()));
+                self.pending_delete = Some(PendingDelete { sources, result });
+            }
+            Err(err) => self.operation_notice = Some(format!("Could not start Recycle Bin operation: {err}")),
+        }
+    }
+    fn poll_delete(&mut self) {
+        let Some(job) = self.pending_delete.as_ref() else { return; };
+        let result = match job.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("Recycle Bin worker disconnected")),
+        };
+        let Some(job) = self.pending_delete.take() else { return; };
+        for source in &job.sources {
+            self.invalidate_path_cache(source);
+        }
+        self.clear_selection();
+        self.copy_sources.clear();
+        self.cut = false;
+        self.operation_notice = Some(match result {
+            Ok(outcome) if outcome.aborted => "Recycle Bin operation canceled; some items may already have moved. Check the refreshed folder before retrying.".to_owned(),
+            Ok(outcome) if outcome.unconfirmed > 0 => format!(
+                "Recycle Bin operation could not confirm removal of {} item(s). Check the refreshed folder before retrying.",
+                outcome.unconfirmed
+            ),
+            Ok(_) => format!("Moved {} item(s) to Recycle Bin", job.sources.len()),
+            Err(err) => format!("Recycle Bin operation failed: {err}. Check the folder and Recycle Bin before retrying."),
+        });
+    }
+    fn folder_actions(&mut self, ui: &mut egui::Ui, folder: &Path, entry_actions: bool) {
+        if ui.add_enabled(cfg!(windows) && !self.copy_sources.is_empty() && self.pending_copy.is_none() && self.pending_delete.is_none(), egui::Button::new(if self.cut { "Paste Cut Items (Move)" } else { "Paste Copied Items" })).clicked() {
             self.start_copy(ui.ctx(), folder);
             ui.close();
         }
+        let protected = self.path_is_protected(folder);
+        if entry_actions {
+            let copy = ui.add_enabled(cfg!(windows) && self.pending_copy.is_none() && self.pending_delete.is_none(), egui::Button::new("Copy Folder"));
+            if !cfg!(windows) { copy.clone().on_disabled_hover_text("Folder transfer is available in the Windows build."); }
+            if copy.clicked() {
+                self.copy_sources = vec![folder.to_owned()];
+                self.cut = false;
+                self.operation_notice = Some(format!("Ready to copy {}", folder.display()));
+                ui.close();
+            }
+            let cut = ui.add_enabled(cfg!(windows) && !protected && self.pending_copy.is_none() && self.pending_delete.is_none(), egui::Button::new("Cut Folder"));
+            if protected { cut.clone().on_disabled_hover_text("This folder contains an open/loading document or bundled fixture."); }
+            if cut.clicked() {
+                self.copy_sources = vec![folder.to_owned()];
+                self.cut = true;
+                self.operation_notice = Some(format!("Ready to move {}", folder.display()));
+                ui.close();
+            }
+        }
         ui.menu_button("New", |ui| self.new_actions(ui, folder));
         copy_path_action(ui, folder);
-        if ui.button("Add to Favorites").clicked() { self.favorite(folder.to_owned()); ui.close(); }
+        if entry_actions {
+            let rename = ui.add_enabled(cfg!(windows) && !protected && self.pending_copy.is_none() && self.pending_delete.is_none(), egui::Button::new("Rename Folder…"));
+            if protected { rename.clone().on_disabled_hover_text("This folder contains an open/loading document or bundled fixture."); }
+            if !cfg!(windows) { rename.clone().on_disabled_hover_text("Folder rename is available in the Windows build."); }
+            if rename.clicked() {
+                if let (Some(parent), Some(name)) = (folder.parent(), folder.file_name().and_then(|n| n.to_str())) {
+                    self.name_form = Some(NameForm { parent: parent.to_owned(), op: NameOperation::Rename(folder.to_owned()), name: name.to_owned(), error: None });
+                }
+                ui.close();
+            }
+            let delete = ui.add_enabled(cfg!(windows) && !protected && self.pending_copy.is_none() && self.pending_delete.is_none(), egui::Button::new("Move Folder to Recycle Bin…"));
+            if protected { delete.clone().on_disabled_hover_text("This folder contains an open/loading document or bundled fixture."); }
+            if delete.clicked() {
+                self.start_delete(ui.ctx(), vec![folder.to_owned()]);
+                ui.close();
+            }
+        }
+        let properties = ui.add_enabled(cfg!(windows), egui::Button::new("Properties…"));
+        if !cfg!(windows) { properties.clone().on_disabled_hover_text("Properties is available in the Windows build."); }
+        if properties.clicked() {
+            match folder_tree::show_properties(folder) {
+                Ok(()) => (),
+                Err(error) => self.operation_notice = Some(format!("Cannot open folder properties: {error}")),
+            }
+            ui.close();
+        }
+        let is_pinned = self.pin.as_ref().is_some_and(|pin| pin.root == folder);
+        if is_pinned {
+            if ui.button("Unpin Folder").clicked() { self.unpin_folder(); ui.close(); }
+        } else if ui.button("Pin Folder").clicked() {
+            self.pin_folder(folder.to_owned());
+            ui.close();
+        }
+        if self.favorite_paths.iter().any(|favorite| favorite == folder) {
+            if ui.button("Remove from Favorites").clicked() {
+                self.favorite_paths.retain(|favorite| favorite != folder);
+                ui.close();
+            }
+        } else if ui.button("Add to Favorites").clicked() {
+            self.favorite(folder.to_owned());
+            ui.close();
+        }
     }
     fn file_actions(&mut self, ui: &mut egui::Ui, path: &Path) {
         copy_path_action(ui, path);
         let targets = copy_targets(&self.selected_files, path);
+        let open = ui.add_enabled(cfg!(windows), egui::Button::new("Open"));
+        if !cfg!(windows) { open.clone().on_disabled_hover_text("Open is available in the Windows build."); }
+        if open.clicked() {
+            match folder_tree::open_associated(path) {
+                Ok(()) => (),
+                Err(error) => self.operation_notice = Some(format!("Cannot open {}: {error}", path.display())),
+            }
+            ui.close();
+        }
+        let open_with = ui.add_enabled(cfg!(windows), egui::Button::new("Open With…"));
+        if !cfg!(windows) { open_with.clone().on_disabled_hover_text("Open With is available in the Windows build."); }
+        if open_with.clicked() {
+            match folder_tree::open_with_dialog(path) {
+                Ok(()) => (),
+                Err(error) => self.operation_notice = Some(format!("Cannot open the Open With dialog: {error}")),
+            }
+            ui.close();
+        }
+        let properties = ui.add_enabled(cfg!(windows), egui::Button::new("Properties…"));
+        if !cfg!(windows) { properties.clone().on_disabled_hover_text("Properties is available in the Windows build."); }
+        if properties.clicked() {
+            match folder_tree::show_properties(path) {
+                Ok(()) => (),
+                Err(error) => self.operation_notice = Some(format!("Cannot open file properties: {error}")),
+            }
+            ui.close();
+        }
+        let paste = ui.add_enabled(cfg!(windows) && !self.copy_sources.is_empty() && self.pending_copy.is_none() && self.pending_delete.is_none(), egui::Button::new("Paste into Containing Folder"));
+        if paste.clicked() {
+            if let Some(parent) = path.parent() {
+                self.start_copy(ui.ctx(), parent);
+            }
+            ui.close();
+        }
         let label = if targets.len() > 1 { format!("Copy {} Selected Files", targets.len()) } else { "Copy File".to_owned() };
-        if ui.add_enabled(cfg!(windows) && self.pending_copy.is_none(), egui::Button::new(label)).clicked() {
-            self.copy_notice = Some(format!("Ready to paste {} file(s)", targets.len()));
+        if ui.add_enabled(cfg!(windows) && self.pending_copy.is_none() && self.pending_delete.is_none(), egui::Button::new(label)).clicked() {
+            self.operation_notice = Some(format!("Ready to paste {} file(s)", targets.len()));
             self.cut = false;
             self.copy_sources = targets.clone();
             ui.close();
         }
         let can_cut = cfg!(windows) && self.pending_copy.is_none()
-            && !targets.iter().any(|source| rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), source));
+            && !targets.iter().any(|source| self.path_is_protected(source));
         let label = if targets.len() > 1 { format!("Cut {} Selected Files", targets.len()) } else { "Cut File".to_owned() };
-        if ui.add_enabled(can_cut, egui::Button::new(label)).clicked() {
-            self.copy_notice = Some(format!("Ready to move {} file(s) on the same volume", targets.len()));
+        if ui.add_enabled(can_cut && self.pending_delete.is_none(), egui::Button::new(label)).clicked() {
+            self.operation_notice = Some(format!("Ready to move {} file(s) on the same volume", targets.len()));
             self.cut = true;
-            self.copy_sources = targets;
+            self.copy_sources = targets.clone();
             ui.close();
         }
-        let open = rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), path);
-        let rename = ui.add_enabled(cfg!(windows) && !open && self.pending_copy.is_none(), egui::Button::new("Rename…"));
+        let open = self.path_is_protected(path);
+        let rename = ui.add_enabled(cfg!(windows) && !open && self.pending_copy.is_none() && self.pending_delete.is_none(), egui::Button::new("Rename…"));
         if open { rename.clone().on_disabled_hover_text("Close this document before renaming. Bundled fixtures cannot be renamed."); }
         if rename.clicked() {
             if let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) {
@@ -344,16 +658,44 @@ impl Shell {
             }
             ui.close();
         }
+        let delete_blocked = targets.iter().any(|source| self.path_is_protected(source));
+        let can_delete = cfg!(windows) && self.pending_copy.is_none() && self.pending_delete.is_none() && !delete_blocked;
+        let label = if targets.len() > 1 {
+            format!("Move {} files to Recycle Bin…", targets.len())
+        } else {
+            "Move to Recycle Bin…".to_owned()
+        };
+        let delete = ui.add_enabled(can_delete, egui::Button::new(label));
+        if !can_delete {
+            let reason = if !cfg!(windows) {
+                "Recycle Bin is available in the Windows build."
+            } else if self.pending_delete.is_some() || self.pending_copy.is_some() {
+                "Wait for the current file operation to finish."
+            } else if delete_blocked {
+                "Close open or loading files first. Bundled fixtures are protected."
+            } else {
+                "Select an existing file."
+            };
+            delete.clone().on_disabled_hover_text(reason);
+        }
+        if delete.clicked() {
+            self.start_delete(ui.ctx(), targets);
+            ui.close();
+        }
     }
     fn name_form(&mut self, ui: &mut egui::Ui) {
-        let Some(form) = &mut self.name_form else { return; };
+        let Some(mut form) = self.name_form.take() else { return; };
         let mut save = false;
         let mut cancel = false;
         ui.group(|ui| {
             match &form.op {
                 NameOperation::NewFolder => { ui.strong("New Folder"); }
                 NameOperation::NewText => { ui.strong("New Text File"); ui.weak(".txt is added if missing"); }
-                NameOperation::Rename(source) => { ui.strong("Rename File"); ui.weak(source.display().to_string()); }
+                NameOperation::Rename(source) => {
+                    let is_folder = std::fs::symlink_metadata(source).is_ok_and(|metadata| metadata.is_dir());
+                    ui.strong(if is_folder { "Rename Folder" } else { "Rename File" });
+                    ui.weak(source.display().to_string());
+                }
             }
             ui.weak(format!("In {}", form.parent.display()));
             let field = ui.add(egui::TextEdit::singleline(&mut form.name).hint_text("Name"));
@@ -364,25 +706,37 @@ impl Shell {
             });
             if let Some(err) = &form.error { ui.label(err); }
         });
-        if cancel { self.name_form = None; }
-        else if save {
-            if self.pending_copy.is_some() && matches!(&form.op, NameOperation::Rename(_)) {
-                form.error = Some("Wait for the file transfer to finish.".into());
+        if cancel { return; }
+        if !save {
+            self.name_form = Some(form);
+            return;
+        }
+        {
+            if (self.pending_copy.is_some() || self.pending_delete.is_some()) && matches!(&form.op, NameOperation::Rename(_)) {
+                form.error = Some("Wait for the file operation to finish.".into());
+                self.name_form = Some(form);
                 return;
             }
             let result = match &form.op {
                 NameOperation::NewFolder => folder_tree::create_folder(&form.parent, &form.name),
                 NameOperation::NewText => folder_tree::create_text_file(&form.parent, &form.name),
-                NameOperation::Rename(source) if rename_blocked(&self.base, &self.documents, self.pending_raster.as_ref(), source) =>
-                    Err(std::io::Error::other("Close this document before renaming. Bundled fixtures cannot be renamed.")),
-                NameOperation::Rename(source) => folder_tree::rename_file(source, &form.name),
+                NameOperation::Rename(source) if self.path_is_protected(source) =>
+                    Err(std::io::Error::other("Close open/loading documents and leave the current folder before renaming protected items.")),
+                NameOperation::Rename(source) => folder_tree::rename_entry(source, &form.name),
             };
             match result {
-                Ok(_) => {
+                Ok(new_path) => {
+                    if let NameOperation::Rename(source) = &form.op {
+                        let source = source.clone();
+                        self.invalidate_path_cache(&source);
+                        self.remap_folder_paths(&source, &new_path);
+                    }
                     self.folder_rows.remove(&form.parent);
-                    self.name_form = None;
                 }
-                Err(err) => form.error = Some(format!("No change made: {err}")),
+                Err(err) => {
+                    form.error = Some(format!("No change made: {err}"));
+                    self.name_form = Some(form);
+                }
             }
         }
     }
@@ -480,7 +834,7 @@ impl Shell {
                 let header = egui::CollapsingHeader::new(entry.name)
                     .id_salt(&path)
                     .show(ui, |ui| self.tree(ui, &path, active, q, depth + 1, visible, focused));
-                header.header_response.on_hover_text(path.display().to_string()).context_menu(|ui| self.folder_actions(ui, &path));
+                header.header_response.on_hover_text(path.display().to_string()).context_menu(|ui| self.folder_actions(ui, &path, true));
                 continue;
             }
             if !entry.name.to_lowercase().contains(q) { continue; }
@@ -517,6 +871,14 @@ impl Shell {
                 } else if entry.kind == Kind::File {
                     let (row, _, menu) = self.file_row(ui, &path, entry.name, false);
                     if row.has_focus() { *focused = Some(path.clone()); }
+                    let extension = path.extension().and_then(|extension| extension.to_str());
+                    let row = match extension {
+                        Some(extension) if extension.eq_ignore_ascii_case("doc") =>
+                            row.on_hover_text("Legacy .doc files are not previewed; use Open in the file context menu."),
+                        Some(extension) if extension.eq_ignore_ascii_case("xls") =>
+                            row.on_hover_text("Legacy .xls files are not previewed; use Open in the file context menu."),
+                        _ => row,
+                    };
                     if menu { row.context_menu(|ui| self.file_actions(ui, &path)); }
                 } else {
                     ui.label(entry.name).on_hover_text("Listed only; preview is unavailable for this entry.")
@@ -528,8 +890,12 @@ impl Shell {
     fn source_is_moving(&self, path: &Path) -> bool {
         self.pending_copy.as_ref().is_some_and(|job| job.moving.iter().any(|source| source == path))
     }
+    fn source_is_deleting(&self, path: &Path) -> bool {
+        self.pending_delete.as_ref().is_some_and(|job| job.sources.iter().any(|source| source == path))
+    }
     fn open_text(&mut self, active: &mut usize, path: &Path, new_tab: bool) {
         if self.source_is_moving(path) { self.preview_error = Some("Wait for the file move to finish.".into()); return; }
+        if self.source_is_deleting(path) { self.preview_error = Some("Wait for the Recycle Bin operation to finish.".into()); return; }
         self.discard_raster();
         self.preview_error = None;
         if let Some(id) = self.documents.iter().find_map(|(id, d)| (d.path.as_path() == path).then_some(*id)) {
@@ -557,8 +923,239 @@ impl Shell {
     pub(super) fn raster(&self, index: usize) -> Option<&egui::TextureHandle> {
         match &self.documents.get(&index)?.body { DocumentBody::Raster(_, texture, _) => Some(texture), _ => None }
     }
-    pub(super) fn sheet(&self, index: usize) -> Option<&super::xlsx_preview::Sheet> {
-        match &self.documents.get(&index)?.body { DocumentBody::Sheet(sheet) => Some(sheet), _ => None }
+    pub(super) fn has_workbook(&self, index: usize) -> bool {
+        self.documents.get(&index).is_some_and(|doc| matches!(&doc.body, DocumentBody::Workbook(_)))
+    }
+    pub(super) fn has_docx(&self, index: usize) -> bool {
+        self.documents.get(&index).is_some_and(|doc| matches!(&doc.body, DocumentBody::Docx(_)))
+    }
+    pub(super) fn workbook_pane(&mut self, ui: &mut egui::Ui, index: usize) -> bool {
+        const ROW_HEADER: f32 = 48.0;
+        const COLUMN_WIDTH: f32 = 132.0;
+        let Some(DocumentBody::Workbook(session)) = self.documents.get_mut(&index).map(|document| &mut document.body) else {
+            return false;
+        };
+        if session.workbook.sheets.is_empty() {
+            ui.weak("Workbook has no visible worksheets.");
+            return false;
+        }
+
+        let mut interacted = false;
+        let mut selected_sheet = session.active_sheet.min(session.workbook.sheets.len() - 1);
+        ui.horizontal_wrapped(|ui| {
+            for (sheet_index, sheet) in session.workbook.sheets.iter().enumerate() {
+                if ui.selectable_label(selected_sheet == sheet_index, &sheet.name).clicked() {
+                    selected_sheet = sheet_index;
+                    interacted = true;
+                }
+            }
+        });
+        session.active_sheet = selected_sheet;
+        let workbook_clipped = session.workbook.clipped;
+        let (workbook, views) = (&session.workbook, &mut session.views);
+        let sheet = &workbook.sheets[selected_sheet];
+        let view = &mut views[selected_sheet];
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Find / filter");
+            let filter = ui.add(egui::TextEdit::singleline(&mut view.filter).desired_width(180.0));
+            if filter.clicked() || filter.has_focus() { interacted = true; }
+            if filter.changed() {
+                let query = view.filter.to_lowercase();
+                view.matching_rows = if query.is_empty() {
+                    None
+                } else {
+                    Some(sheet.rows.iter().enumerate()
+                        .filter(|(_, row)| row.iter().any(|cell| cell.to_lowercase().contains(&query)))
+                        .map(|(row, _)| row)
+                        .collect())
+                };
+                interacted = true;
+            }
+            if ui.button("Clear filter").clicked() {
+                view.filter.clear();
+                view.matching_rows = None;
+                interacted = true;
+            }
+            ui.separator();
+            if ui.add_enabled(view.selection.is_some(), egui::Button::new("Copy range")).clicked() {
+                if let Some(selection) = view.selection {
+                    match selection_tsv(sheet, selection) {
+                        Ok(text) => ui.ctx().copy_text(text),
+                        Err(error) => { ui.weak(error); }
+                    }
+                }
+                interacted = true;
+            }
+            if ui.add_enabled(view.selection.is_some(), egui::Button::new("Hide row(s)")).clicked() {
+                if let Some(selection) = view.selection {
+                    let (top, _, bottom, _) = selection.bounds();
+                    view.hidden_rows.extend(top..=bottom);
+                }
+                interacted = true;
+            }
+            if ui.add_enabled(!view.hidden_rows.is_empty(), egui::Button::new("Unhide rows")).clicked() {
+                view.hidden_rows.clear();
+                interacted = true;
+            }
+            if ui.add_enabled(view.selection.is_some(), egui::Button::new("Hide column(s)")).clicked() {
+                if let Some(selection) = view.selection {
+                    let (_, left, _, right) = selection.bounds();
+                    view.hidden_columns.extend(left..=right);
+                }
+                interacted = true;
+            }
+            if ui.add_enabled(!view.hidden_columns.is_empty(), egui::Button::new("Unhide columns")).clicked() {
+                view.hidden_columns.clear();
+                interacted = true;
+            }
+            if ui.small_button("−").clicked() {
+                view.zoom = (view.zoom / 1.1).clamp(0.6, 2.0);
+                interacted = true;
+            }
+            ui.label(format!("{:.0}%", view.zoom * 100.0));
+            if ui.small_button("+").clicked() {
+                view.zoom = (view.zoom * 1.1).clamp(0.6, 2.0);
+                interacted = true;
+            }
+        });
+        if workbook_clipped || sheet.clipped {
+            ui.weak("Partial workbook preview: one or more sheet, cell, or text limits were reached.");
+        }
+
+        let visible_rows: Vec<usize> = (0..sheet.rows.len())
+            .filter(|row| !view.hidden_rows.contains(row))
+            .filter(|row| view.matching_rows.as_ref().is_none_or(|matches| matches.binary_search(row).is_ok()))
+            .collect();
+        let visible_columns: Vec<usize> = (0..sheet.columns)
+            .filter(|column| !view.hidden_columns.contains(column))
+            .collect();
+        let row_height = 25.0 * view.zoom;
+        let column_width = COLUMN_WIDTH * view.zoom;
+        let row_header = ROW_HEADER * view.zoom;
+        egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_min_width(row_header + column_width * visible_columns.len() as f32);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(row_header, row_height), egui::Label::new(" "));
+                for &column in &visible_columns {
+                    let label = spreadsheet_column_name(column);
+                    let selected = view.selection.is_some_and(|range| {
+                        let (_, left, _, right) = range.bounds();
+                        (left..=right).contains(&column)
+                    });
+                    if ui.add_sized(egui::vec2(column_width, row_height),
+                        egui::Button::selectable(selected, label)).clicked() {
+                        let last_row = sheet.rows.len().saturating_sub(1);
+                        view.selection = Some(CellRange::new((0, column), (last_row, column)));
+                        interacted = true;
+                    }
+                }
+            });
+            egui::ScrollArea::vertical().auto_shrink([false, false])
+                .show_rows(ui, row_height, visible_rows.len(), |ui, row_range| {
+                    for display_row in row_range {
+                        let row = visible_rows[display_row];
+                        ui.horizontal(|ui| {
+                            if ui.add_sized(egui::vec2(row_header, row_height),
+                                egui::Button::selectable(false, (row + 1).to_string())).clicked() {
+                                let last_column = sheet.columns.saturating_sub(1);
+                                view.selection = Some(CellRange::new((row, 0), (row, last_column)));
+                                interacted = true;
+                            }
+                            for &column in &visible_columns {
+                                let value = sheet.cell(row, column);
+                                let display = value.chars().take(80).collect::<String>();
+                                let label = if value.chars().count() > 80 { format!("{display}…") } else { display };
+                                let selected = view.selection.is_some_and(|range| range.contains(row, column));
+                                let response = ui.add_sized(egui::vec2(column_width, row_height),
+                                    egui::Button::selectable(selected, label)).on_hover_text(value);
+                                if response.clicked() {
+                                    let shift = ui.input(|input| input.modifiers.shift);
+                                    let anchor = if shift {
+                                        view.selection.map_or((row, column), |range| range.anchor)
+                                    } else {
+                                        (row, column)
+                                    };
+                                    view.selection = Some(CellRange::new(anchor, (row, column)));
+                                    interacted = true;
+                                }
+                            }
+                        });
+                    }
+                });
+        });
+        if visible_rows.is_empty() {
+            ui.weak(if sheet.rows.is_empty() { "This worksheet has no populated rows." } else { "No rows match the filter or visibility settings." });
+        }
+        interacted
+    }
+    pub(super) fn docx_pane(&mut self, ui: &mut egui::Ui, index: usize) -> bool {
+        const ROW_HEIGHT: f32 = 28.0;
+        let Some(DocumentBody::Docx(session)) = self.documents.get_mut(&index).map(|document| &mut document.body) else {
+            return false;
+        };
+        let mut interacted = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Find");
+            let search = ui.add(egui::TextEdit::singleline(&mut session.search).desired_width(220.0));
+            if search.clicked() || search.has_focus() { interacted = true; }
+            if search.changed() {
+                let query = session.search.trim().to_lowercase();
+                session.matching_paragraphs = if query.is_empty() {
+                    None
+                } else {
+                    Some(session.document.paragraphs.iter().enumerate()
+                        .filter(|(_, paragraph)| paragraph.to_lowercase().contains(&query))
+                        .map(|(index, _)| index)
+                        .collect())
+                };
+                interacted = true;
+            }
+            if ui.button("Clear").clicked() {
+                session.search.clear();
+                session.matching_paragraphs = None;
+                interacted = true;
+            }
+            if ui.small_button("−").clicked() {
+                session.zoom = (session.zoom / 1.1).clamp(0.7, 1.8);
+                interacted = true;
+            }
+            ui.label(format!("{:.0}%", session.zoom * 100.0));
+            if ui.small_button("+").clicked() {
+                session.zoom = (session.zoom * 1.1).clamp(0.7, 1.8);
+                interacted = true;
+            }
+            if ui.button("Copy all text").clicked() {
+                ui.ctx().copy_text(session.document.paragraphs.join("\n"));
+                interacted = true;
+            }
+        });
+        ui.weak("DOCX text-only preview; page layout, images, and embedded objects are not rendered.");
+        if session.document.clipped {
+            ui.weak("Preview truncated at the safe text limit.");
+        }
+        let matching = session.matching_paragraphs.as_deref();
+        if let Some(matches) = matching { ui.weak(format!("{} matching paragraph(s)", matches.len())); }
+        let zoom = session.zoom;
+        let total_rows = matching.map_or(session.document.paragraphs.len(), <[usize]>::len);
+        egui::ScrollArea::vertical().auto_shrink([false, false])
+            .show_rows(ui, ROW_HEIGHT * zoom, total_rows, |ui, range| {
+                for display_index in range {
+                    let index = matching.map_or(display_index, |matches| matches[display_index]);
+                    let paragraph = &session.document.paragraphs[index];
+                    let matched = matching.is_some();
+                    let display = if paragraph.is_empty() { " " } else { paragraph };
+                    let response = ui.add_sized(
+                        egui::vec2(ui.available_width(), ROW_HEIGHT * zoom),
+                        egui::Label::new(egui::RichText::new(display).size(14.0 * zoom)
+                            .background_color(if matched { egui::Color32::from_rgb(90, 75, 28) } else { egui::Color32::TRANSPARENT }))
+                            .selectable(true).truncate(),
+                    ).on_hover_text(paragraph);
+                    if response.clicked() || response.has_focus() { interacted = true; }
+                }
+            });
+        if session.document.paragraphs.is_empty() { ui.weak("No readable text paragraphs found."); }
+        interacted
     }
     pub(super) fn ifc(&self, index: usize) -> Option<&super::IfcView> {
         match &self.documents.get(&index)?.body { DocumentBody::Ifc(view) => Some(view), _ => None }
@@ -570,13 +1167,17 @@ impl Shell {
         match self.documents.get(&index).map(|doc| &doc.body) {
             Some(DocumentBody::Raster(kind, _, _)) => kind.label(),
             Some(DocumentBody::Text(_)) => "Text",
-            Some(DocumentBody::Sheet(_)) => "Excel",
+            Some(DocumentBody::Workbook(_)) => "Excel",
+            Some(DocumentBody::Docx(_)) => "Word (DOCX)",
             Some(DocumentBody::Ifc(_)) => "IFC",
             None => TYPES.get(index).copied().unwrap_or("Document"),
         }
     }
     pub(super) fn needs_ifc_gpu(&self) -> bool {
         self.pending_raster.as_ref().is_some_and(|job| !job.discarded && job.kind == PreviewKind::Ifc)
+    }
+    pub(super) fn report_preview_error(&mut self, message: String) {
+        self.preview_error = Some(message);
     }
     fn discard_raster(&mut self) {
         if let Some(job) = &mut self.pending_raster { job.discarded = true; }
@@ -587,6 +1188,7 @@ impl Shell {
     }
     fn open_raster(&mut self, ctx: &egui::Context, active: &mut usize, path: &Path, kind: PreviewKind, new_tab: bool) {
         if self.source_is_moving(path) { self.preview_error = Some("Wait for the file move to finish.".into()); return; }
+        if self.source_is_deleting(path) { self.preview_error = Some("Wait for the Recycle Bin operation to finish.".into()); return; }
         self.preview_error = None;
         if let Some(id) = self.documents.iter().find_map(|(id, d)| (d.path.as_path() == path).then_some(*id)) {
             self.open(active, id, new_tab);
@@ -681,8 +1283,10 @@ impl Shell {
             RasterDestination::Page { .. } => return,
         };
         let body = match rendered {
-            Decoded::Sheet(sheet) if job.kind == PreviewKind::Xlsx &&
-                matches!(job.destination, RasterDestination::Open { .. }) => DocumentBody::Sheet(sheet),
+            Decoded::Workbook(workbook) if job.kind == PreviewKind::Xlsx &&
+                matches!(job.destination, RasterDestination::Open { .. }) => DocumentBody::Workbook(ExcelSession::new(workbook)),
+            Decoded::Docx(document) if job.kind == PreviewKind::Docx &&
+                matches!(job.destination, RasterDestination::Open { .. }) => DocumentBody::Docx(DocxSession::new(document)),
             Decoded::Ifc(scene) if job.kind == PreviewKind::Ifc &&
                 matches!(job.destination, RasterDestination::Open { .. }) => {
                     let Some(gpu) = gpu else { self.preview_error = Some("No viewport available for IFC".into()); return; };
@@ -694,7 +1298,7 @@ impl Shell {
             Decoded::Raster(rendered) => {
                 let page = match rendered.pages {
                     Some(count) if job.kind == PreviewKind::Pdf && index < count => Some(PdfPage { index, count }),
-                    None if job.kind == PreviewKind::Png => None,
+                    None if job.kind == PreviewKind::Image => None,
                     _ => { self.preview_error = Some("Invalid raster page metadata".into()); return; }
                 };
                 let image = rendered.image;
@@ -714,15 +1318,82 @@ impl Shell {
     fn favorite(&mut self, folder: PathBuf) {
         if !self.favorite_paths.contains(&folder) { self.favorite_paths.push(folder); }
     }
+    fn pin_folder(&mut self, root: PathBuf) {
+        if self.pin.as_ref().is_some_and(|pin| pin.root == root) { return; }
+        let entries = match folder_tree::children(&root) {
+            Ok(entries) => entries,
+            Err(error) => {
+                self.folder_error = Some(format!("Cannot pin {}: {error}", root.display()));
+                return;
+            }
+        };
+        if self.pin.is_none() {
+            self.pin = Some(PinState {
+                root: root.clone(),
+                restore_folder: self.folder.clone(),
+                restore_selection: self.selected_files.clone(),
+                restore_anchor: self.range_anchor.clone(),
+                restore_end: self.range_end.clone(),
+                restore_request: self.range_request.clone(),
+            });
+        } else if let Some(pin) = &mut self.pin {
+            pin.root = root.clone();
+        }
+        self.folder = root.clone();
+        self.folder_text = root.to_string_lossy().into_owned();
+        self.folder_rows.insert(root, Ok(entries));
+        self.folder_error = None;
+        self.name_form = None;
+        self.clear_selection();
+    }
+    fn unpin_folder(&mut self) {
+        let Some(pin) = self.pin.take() else { return; };
+        self.folder = pin.restore_folder;
+        self.folder_text = self.folder.to_string_lossy().into_owned();
+        match folder_tree::children(&self.folder) {
+            Ok(entries) => {
+                self.folder_rows.insert(self.folder.clone(), Ok(entries));
+                self.folder_error = None;
+            }
+            Err(error) => self.folder_error = Some(format!("Cannot restore {}: {error}", self.folder.display())),
+        }
+        self.selected_files = pin.restore_selection;
+        self.range_anchor = pin.restore_anchor;
+        self.range_end = pin.restore_end;
+        self.range_request = pin.restore_request;
+        self.name_form = None;
+    }
     pub(super) fn raster_zoom(&self, index: usize) -> f32 {
         self.raster_zoom.get(&index).copied().unwrap_or(1.0)
+    }
+    pub(super) fn raster_fit(&self, index: usize) -> RasterFit {
+        self.raster_fit.get(&index).copied().unwrap_or_default()
+    }
+    pub(super) fn raster_pan(&self, index: usize) -> egui::Vec2 {
+        self.raster_pan.get(&index).copied().unwrap_or(egui::Vec2::ZERO)
+    }
+    pub(super) fn set_raster_view(&mut self, index: usize, zoom: f32, pan: egui::Vec2) {
+        self.raster_zoom.insert(index, zoom.clamp(0.25, 4.0));
+        self.raster_pan.insert(index, pan);
+    }
+    fn fit_page(&mut self, index: usize) {
+        self.raster_fit.remove(&index);
+        self.raster_zoom.remove(&index);
+        self.raster_pan.remove(&index);
+    }
+    fn fit_width(&mut self, index: usize) {
+        self.raster_fit.insert(index, RasterFit::Width);
+        self.raster_zoom.remove(&index);
+        self.raster_pan.remove(&index);
     }
     fn change_zoom(&mut self, index: usize, factor: Option<f32>) {
         if let Some(factor) = factor {
             let zoom = (self.raster_zoom(index) * factor).clamp(0.25, 4.0);
+            let pan = self.raster_pan(index) * (zoom / self.raster_zoom(index));
             self.raster_zoom.insert(index, zoom);
+            self.raster_pan.insert(index, pan);
         } else {
-            self.raster_zoom.remove(&index);
+            self.fit_page(index);
         }
     }
     pub(super) fn raster_quarter_turns(&self, index: usize) -> u8 {
@@ -746,7 +1417,7 @@ impl Shell {
             None => "Compare…".to_owned(),
         }).show_ui(ui, |ui| {
             ui.selectable_value(&mut selected, None, "Off");
-            if candidates.is_empty() { ui.weak("Open another PDF or PNG in a new tab first."); }
+            if candidates.is_empty() { ui.weak("Open another PDF or image in a new tab first."); }
             for tab in candidates {
                 let row = ui.selectable_value(&mut selected, Some(tab), self.title(tab));
                 if let Some(doc) = self.documents.get(&tab) { row.on_hover_text(doc.path.display().to_string()); }
@@ -764,14 +1435,21 @@ impl Shell {
         }
     }
 
-    fn zoom_controls(&mut self, ui: &mut egui::Ui, index: usize) {
-        if ui.button("Rotate 90°").on_hover_text("Rotate view clockwise (original file unchanged)").clicked() {
+    pub(super) fn zoom_controls(&mut self, ui: &mut egui::Ui, index: usize) {
+        if ui.button("Rotate Left 90°").on_hover_text("Rotate view counter-clockwise; source file unchanged").clicked() {
+            let next = (self.raster_quarter_turns(index) + 3) % 4;
+            if next == 0 { self.raster_turns.remove(&index); }
+            else { self.raster_turns.insert(index, next); }
+            if let Some(compare) = self.comparisons.get_mut(&index) { compare.rotate_alignment(false); }
+        }
+        if ui.button("Rotate Right 90°").on_hover_text("Rotate view clockwise; source file unchanged").clicked() {
             let next = (self.raster_quarter_turns(index) + 1) % 4;
             if next == 0 { self.raster_turns.remove(&index); }
             else { self.raster_turns.insert(index, next); }
-            if let Some(compare) = self.comparisons.get_mut(&index) { compare.rotate_alignment(); }
+            if let Some(compare) = self.comparisons.get_mut(&index) { compare.rotate_alignment(true); }
         }
-        if ui.button("Fit").clicked() { self.change_zoom(index, None); }
+        if ui.button("Fit Page").clicked() { self.fit_page(index); }
+        if ui.button("Fit Width").clicked() { self.fit_width(index); }
         if ui.button("Zoom +").clicked() { self.change_zoom(index, Some(1.2)); }
         if ui.button("Zoom −").clicked() { self.change_zoom(index, Some(1.0 / 1.2)); }
     }
@@ -784,6 +1462,8 @@ impl Shell {
                 self.tabs[pos] = index;
                 self.documents.remove(active);
                 self.raster_zoom.remove(active);
+                self.raster_fit.remove(active);
+                self.raster_pan.remove(active);
                 self.raster_turns.remove(active);
                 self.markup.remove_tab(*active);
                 self.drop_comparisons(*active);
@@ -798,6 +1478,8 @@ impl Shell {
             self.tabs.remove(pos);
             self.documents.remove(&index);
             self.raster_zoom.remove(&index);
+            self.raster_fit.remove(&index);
+            self.raster_pan.remove(&index);
             self.raster_turns.remove(&index);
             self.markup.remove_tab(index);
             self.drop_comparisons(index);
@@ -811,6 +1493,7 @@ impl Probe {
     pub(super) fn shell_frame(&mut self, ui: &mut egui::Ui) {
         self.shell.poll_raster(ui.ctx(), &mut self.active, self.gpu.as_ref());
         self.shell.poll_copy();
+        self.shell.poll_delete();
         let p = self.shell.theme.palette();
         if ui.input(|i| i.key_pressed(egui::Key::F11)) { self.shell.full = !self.shell.full; }
         if self.shell.full {
@@ -872,6 +1555,13 @@ impl Probe {
                                 if ui.selectable_label(self.mode == i, label).clicked() { self.mode = i; }
                             });
                         }
+                        if self.raster_descriptor(self.active).is_some() {
+                            ui.separator();
+                            self.shell.zoom_controls(ui, self.active);
+                            if self.shell.pdf_page(self.active).is_some() {
+                                self.shell.pdf_navigation(ui, self.active);
+                            }
+                        }
                     } else if self.shell.tabs.is_empty() {
                         ui.weak("Select a document in Explorer");
                     } else {
@@ -894,10 +1584,17 @@ impl Probe {
                             _ if self.shell.ifc(self.active).is_some() => {
                                 if let Some(view) = self.shell.ifc_mut(self.active) {
                                     if ui.button("Fit").clicked() { view.pose.reset(); }
+                                    if ui.add_enabled(!view.selected.is_empty(), egui::Button::new("Hide Selected")).clicked() {
+                                        for id in &view.selected {
+                                            if let Some(parts) = view.parts.get(id) { view.visible.set(parts, false); }
+                                        }
+                                    }
                                     if ui.button("Show All").clicked() { view.visible.show_all(); }
                                 }
-                                ui.weak("Shift+left: orbit   |   Right drag: pan   |   Wheel: zoom");
+                                ui.weak("Shift+left drag: orbit   |   Middle drag: pan   |   Wheel: zoom   |   Drag: select");
                             }
+                            _ if self.shell.has_workbook(self.active) => { ui.label("Workbook values • Read only"); }
+                            _ if self.shell.has_docx(self.active) => { ui.label("DOCX text preview • Read only"); }
                             _ if self.shell.raster(self.active).is_some() => {
                                 self.shell.zoom_controls(ui, self.active);
                                 if self.shell.kind(self.active) == "PDF" { self.shell.pdf_navigation(ui, self.active); }
@@ -908,7 +1605,8 @@ impl Probe {
                                     self.shell.markup.controls(ui, page);
                                 }
                             }
-                            _ if self.shell.sheet(self.active).is_some() => { ui.label("First sheet • Read only"); }
+                            _ if self.shell.has_workbook(self.active) => { ui.label("Workbook • Read only"); }
+                            _ if self.shell.has_docx(self.active) => { ui.label("DOCX text-only • Read only"); }
                             _ => { ui.label("UTF-8 text • Read only"); }
                         }
                     }
@@ -974,18 +1672,27 @@ impl Probe {
                 let label = current.file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| current.display().to_string());
                 ui.horizontal(|ui| {
                     let current_row = ui.selectable_label(false, RichText::new(label).strong()).on_hover_text(current.display().to_string());
-                    current_row.context_menu(|ui| self.shell.folder_actions(ui, &current));
+                    current_row.context_menu(|ui| self.shell.folder_actions(ui, &current, false));
                     ui.menu_button("+", |ui| self.shell.new_actions(ui, &current)).response.on_hover_text("New");
                 });
                 self.shell.name_form(ui);
-                if let Some(notice) = &self.shell.copy_notice { ui.label(notice); }
+                if let Some(notice) = &self.shell.operation_notice { ui.label(notice); }
                 if !self.shell.selected_files.is_empty() {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} selected", self.shell.selected_files.len()));
                         if ui.small_button("Clear selection").clicked() { self.shell.clear_selection(); }
                     });
                 }
-                if ui.small_button("Refresh").clicked() { self.shell.browse(current.clone()); }
+                ui.horizontal(|ui| {
+                    if ui.small_button("Refresh").clicked() { self.shell.browse(current.clone()); }
+                    let pinned = self.shell.pin.as_ref().map(|pin| pin.root.display().to_string());
+                    if let Some(root) = pinned {
+                        ui.weak(format!("Pinned: {root}"));
+                        if ui.small_button("Unpin").clicked() { self.shell.unpin_folder(); }
+                    } else if ui.small_button("Pin current folder").clicked() {
+                        self.shell.pin_folder(current.clone());
+                    }
+                });
                 if let Some(job) = self.shell.pending_raster.as_ref() {
                     if job.discarded {
                         ui.weak("Finishing discarded preview request…");
@@ -993,7 +1700,7 @@ impl Probe {
                         self.shell.discard_raster();
                     }
                 }
-                ui.weak("Preview: PDF, PNG, XLSX, IFC, TXT/MD and bundled fixtures");
+                ui.weak("Preview: PDF, raster images, XLSX, DOCX, IFC and TXT/MD");
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let mut visible = Vec::new();
                     let mut focused = None;
@@ -1024,14 +1731,72 @@ impl Probe {
                 }
                 if object_tree {
                     if let Some(view) = self.shell.ifc_mut(self.active) {
-                        if ui.button("Show All").clicked() { view.visible.show_all(); }
+                        ui.horizontal(|ui| {
+                            if ui.button("Show All").clicked() { view.visible.show_all(); }
+                            if ui.add_enabled(!view.selected.is_empty(), egui::Button::new("Hide Selected")).clicked() {
+                                for id in &view.selected {
+                                    if let Some(parts) = view.parts.get(id) { view.visible.set(parts, false); }
+                                }
+                            }
+                            if !view.selected.is_empty() {
+                                ui.weak(format!("{} selected", view.selected.len()));
+                            }
+                        });
                         egui::ScrollArea::vertical().show(ui, |ui| {
-                            for (id, parts) in &view.parts {
-                                let mut shown = view.visible.shown(parts);
-                                let label = format!("#{id}");
-                                let row = ui.checkbox(&mut shown, label);
-                                if row.changed() { view.visible.set(parts, shown); }
-                                if let Some(global) = view.globals.get(id) { row.on_hover_text(global); }
+                            let mut categories = std::collections::BTreeMap::<String, Vec<u32>>::new();
+                            for &id in view.parts.keys() {
+                                let class = view.entities.get(&id)
+                                    .map_or("Unclassified", |entity| entity.ifc_type.as_str())
+                                    .to_owned();
+                                categories.entry(class).or_default().push(id);
+                            }
+                            for (class, ids) in categories {
+                                egui::CollapsingHeader::new(format!("{class} ({})", ids.len()))
+                                    .default_open(true)
+                                    .show(ui, |ui| {
+                                        for id in ids {
+                                            let Some(parts) = view.parts.get(&id).cloned() else { continue; };
+                                            let mut shown = view.visible.shown(&parts);
+                                            ui.horizontal(|ui| {
+                                                if ui.checkbox(&mut shown, "").changed() {
+                                                    view.visible.set(&parts, shown);
+                                                }
+                                                let name = view.entities.get(&id)
+                                                    .and_then(|entity| entity.name.as_deref())
+                                                    .unwrap_or("");
+                                                let label = if name.is_empty() {
+                                                    format!("#{id}")
+                                                } else {
+                                                    format!("#{id}  {name}")
+                                                };
+                                                let row = ui.selectable_label(view.selected.contains(&id), label);
+                                                if row.clicked() {
+                                                    view.select(id, ui.input(|input| input.modifiers.ctrl));
+                                                }
+                                                if row.clicked_by(egui::PointerButton::Secondary)
+                                                    && ui.input(|input| input.modifiers.ctrl) {
+                                                    view.remove_selection(id);
+                                                }
+                                                let row = if let Some(global) = view.globals.get(&id) {
+                                                    row.on_hover_text(format!("GlobalId: {global}"))
+                                                } else {
+                                                    row
+                                                };
+                                                if !ui.input(|input| input.modifiers.ctrl) {
+                                                    row.context_menu(|ui| {
+                                                        if ui.button("Select").clicked() {
+                                                            view.select(id, false);
+                                                            ui.close();
+                                                        }
+                                                        if ui.button("Hide").clicked() {
+                                                            view.visible.set(&parts, false);
+                                                            ui.close();
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                        }
+                                    });
                             }
                         });
                     } else {
@@ -1042,6 +1807,28 @@ impl Probe {
                     }
                 } else {
                     ui.label(RichText::new(self.shell.title(self.active)).strong());
+                    if let Some(view) = self.shell.ifc(self.active) {
+                        if !view.selected.is_empty() {
+                            ui.strong(if view.selected.len() == 1 { "SELECTED IFC OBJECT" } else { "SELECTED IFC OBJECTS" });
+                            for id in &view.selected {
+                                let Some(entity) = view.entities.get(id) else { continue; };
+                                ui.separator();
+                                ui.label(format!("{}  #{id}", entity.ifc_type));
+                                if let Some(name) = &entity.name { ui.label(format!("Name   {name}")); }
+                                if let Some(global) = &entity.global_id { ui.label(format!("GlobalId   {global}")); }
+                                for (name, value) in entity.properties.iter().take(100) {
+                                    let mut chars = value.chars();
+                                    let value = chars.by_ref().take(256).collect::<String>();
+                                    let suffix = if chars.next().is_some() { "..." } else { "" };
+                                    ui.label(format!("{name}   {value}{suffix}"));
+                                }
+                                if entity.properties.len() > 100 {
+                                    ui.weak(format!("Showing 100 of {} properties", entity.properties.len()));
+                                }
+                            }
+                            ui.separator();
+                        }
+                    }
                     ui.weak("FILE INFORMATION");
                     ui.separator();
                     ui.label(format!("Type   {}", self.shell.kind(self.active)));
@@ -1049,7 +1836,16 @@ impl Probe {
                         ui.label(doc.path.display().to_string());
                         match &doc.body {
                             DocumentBody::Text(body) => { ui.label(format!("Preview   {} bytes", body.len())); }
-                            DocumentBody::Sheet(sheet) => { ui.label(format!("Sheet   {}", sheet.name)); }
+                            DocumentBody::Workbook(workbook) => {
+                                ui.label(format!("Worksheets   {}", workbook.workbook.sheets.len()));
+                                if let Some(sheet) = workbook.workbook.sheets.get(workbook.active_sheet) {
+                                    ui.label(format!("Active sheet   {}", sheet.name));
+                                }
+                            }
+                            DocumentBody::Docx(document) => {
+                                ui.label(format!("Paragraphs   {}", document.document.paragraphs.len()));
+                                ui.weak("Text-only extraction; layout not preserved");
+                            }
                             DocumentBody::Ifc(view) => {
                                 ui.label(format!("Entities   {}", view.parts.len()));
                                 ui.label(format!("Triangles   {}", view.triangles));
@@ -1122,6 +1918,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spreadsheet_columns_and_range_copy_keep_excel_coordinates() {
+        assert_eq!(spreadsheet_column_name(0), "A");
+        assert_eq!(spreadsheet_column_name(25), "Z");
+        assert_eq!(spreadsheet_column_name(26), "AA");
+        assert_eq!(spreadsheet_column_name(701), "ZZ");
+        let sheet = super::super::xlsx_preview::Sheet {
+            name: "Sheet".into(),
+            rows: vec![
+                vec!["A1".into(), "tab\tvalue".into()],
+                vec!["quote\"value".into(), "line\nbreak".into()],
+            ],
+            columns: 2,
+            clipped: false,
+        };
+        assert_eq!(
+            selection_tsv(&sheet, CellRange::new((0, 0), (1, 1))).unwrap(),
+            "A1\t\"tab\tvalue\"\r\n\"quote\"\"value\"\t\"line\nbreak\"",
+        );
+    }
+
+    #[test]
     fn explorer_keys_use_visible_scope_and_extend_or_shrink_from_a_stable_anchor() {
         let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None, false);
         let visible = ["a.txt", "a/2.txt", "last.txt"].map(PathBuf::from);
@@ -1154,6 +1971,37 @@ mod tests {
     }
 
     #[test]
+    fn pin_temporarily_changes_tree_root_and_unpin_restores_selection_without_favoriting() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("cai-pin-{}-{stamp}", std::process::id()));
+        let prior = base.join("prior");
+        let pinned = base.join("pinned");
+        std::fs::create_dir_all(&prior).unwrap();
+        std::fs::create_dir_all(&pinned).unwrap();
+        let mut shell = Shell::new(&base, Mode::Dark, None, false);
+        assert!(shell.browse(prior.clone()));
+        let selected = prior.join("selected.txt");
+        shell.selected_files.insert(selected.clone());
+        shell.range_anchor = Some(selected.clone());
+        shell.favorite(prior.clone());
+
+        shell.pin_folder(pinned.clone());
+
+        assert_eq!(shell.folder, pinned);
+        assert!(shell.pin.is_some());
+        assert_eq!(shell.favorite_paths, vec![prior.clone()]);
+        assert!(shell.selected_files.is_empty());
+
+        shell.unpin_folder();
+
+        assert_eq!(shell.folder, prior);
+        assert_eq!(shell.selected_files, BTreeSet::from([selected.clone()]));
+        assert_eq!(shell.range_anchor.as_deref(), Some(selected.as_path()));
+        assert_eq!(shell.favorite_paths, vec![base.join("prior")]);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn copy_target_is_group_only_when_clicked_item_is_selected() {
         let a = PathBuf::from("a.txt");
         let b = PathBuf::from("b.txt");
@@ -1165,7 +2013,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn batch_copy_reports_a_collision_and_continues_without_overwrite() {
+    fn batch_copy_reports_collisions_before_starting_any_transfer() {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("cai-copy-batch-{}-{stamp}", std::process::id()));
         let dest = root.join("out");
@@ -1176,11 +2024,11 @@ mod tests {
         std::fs::write(&b, "next file").unwrap();
         std::fs::write(dest.join("a.txt"), "preserve").unwrap();
         let result = copy_batch(&[a.clone(), b], &dest, false);
-        let got = (std::fs::read_to_string(dest.join("a.txt")).unwrap(), std::fs::read_to_string(dest.join("b.txt")).unwrap(), std::fs::read_to_string(&a).unwrap());
+        let got = (std::fs::read_to_string(dest.join("a.txt")).unwrap(), dest.join("b.txt").exists(), std::fs::read_to_string(&a).unwrap(), std::fs::read_to_string(&root.join("b.txt")).unwrap());
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!((result.copied, result.failed.len()), (1, 1));
+        assert_eq!(result.copied, 0);
         assert!(result.first_error.unwrap().contains("a.txt"));
-        assert_eq!(got, ("preserve".into(), "next file".into(), "copy".into()));
+        assert_eq!(got, ("preserve".into(), false, "copy".into(), "next file".into()));
     }
 
     #[test]
@@ -1302,8 +2150,16 @@ mod tests {
         assert_eq!(shell.raster_zoom(0), 2.0);
         shell.change_zoom(0, None);
         assert_eq!(shell.raster_zoom(0), 1.0);
+        shell.fit_width(1);
+        shell.set_raster_view(1, 2.0, egui::vec2(12.0, -7.0));
+        assert_eq!(shell.raster_fit(1), RasterFit::Width);
+        assert_eq!(shell.raster_pan(1), egui::vec2(12.0, -7.0));
+        shell.fit_page(1);
+        assert_eq!(shell.raster_fit(1), RasterFit::Page);
+        assert_eq!(shell.raster_pan(1), egui::Vec2::ZERO);
         shell.close(&mut active, 1);
         assert_eq!(shell.raster_zoom(1), 1.0);
+        assert_eq!(shell.raster_pan(1), egui::Vec2::ZERO);
         assert_eq!(active, 0);
     }
 
@@ -1319,6 +2175,43 @@ mod tests {
         assert_eq!(shell.folder, root);
         assert_eq!(shell.favorite_paths, vec![inaccessible]);
         assert!(shell.folder_error.is_some());
+    }
+
+    #[test]
+    fn folder_mutations_are_blocked_when_they_would_stale_an_open_document_or_current_path() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("cai-protected-folder-{}-{stamp}", std::process::id()));
+        let open_folder = root.join("open-folder");
+        std::fs::create_dir_all(&open_folder).unwrap();
+        let open_file = open_folder.join("open.txt");
+        std::fs::write(&open_file, "open").unwrap();
+        let mut shell = Shell::new(&root, Mode::Dark, None, false);
+        shell.documents.insert(55, Document { path: open_file, body: DocumentBody::Text("open".into()) });
+        assert!(shell.path_is_protected(&open_folder));
+
+        let current = root.join("current");
+        std::fs::create_dir(&current).unwrap();
+        let unrelated = root.join("unrelated");
+        std::fs::create_dir(&unrelated).unwrap();
+        shell.folder = current.clone();
+        assert!(shell.path_is_protected(&current));
+        assert!(shell.path_is_protected(&root));
+        assert!(!shell.path_is_protected(&unrelated));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn moving_a_folder_remaps_favorites_and_the_current_browser_path() {
+        let old = PathBuf::from("/tmp/cai-old-folder");
+        let new = PathBuf::from("/tmp/cai-new-folder");
+        let mut shell = Shell::new(&std::env::temp_dir(), Mode::Dark, None, false);
+        shell.folder = old.join("current");
+        shell.favorite_paths = vec![old.clone(), old.join("saved")];
+
+        shell.remap_folder_paths(&old, &new);
+
+        assert_eq!(shell.folder, new.join("current"));
+        assert_eq!(shell.favorite_paths, vec![new.clone(), new.join("saved")]);
     }
 
     #[test]

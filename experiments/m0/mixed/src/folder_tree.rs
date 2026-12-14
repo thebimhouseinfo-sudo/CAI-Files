@@ -99,15 +99,270 @@ fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
     Ok(units)
 }
 
+fn validate_delete_sources(sources: &[PathBuf]) -> io::Result<()> {
+    if sources.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select at least one file or folder"));
+    }
+    for source in sources {
+        validate_entry(source)?;
+    }
+    Ok(())
+}
+
+pub(super) struct DeleteOutcome {
+    pub(super) aborted: bool,
+    pub(super) unconfirmed: usize,
+}
+
+pub(super) struct TransferOutcome {
+    pub(super) aborted: bool,
+    pub(super) unconfirmed: usize,
+}
+
+fn validate_transfer(sources: &[PathBuf], destination: &Path, cut: bool) -> io::Result<()> {
+    if sources.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select at least one file or folder"));
+    }
+    if !destination.is_absolute() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Destination must be an existing absolute folder"));
+    }
+    let destination_type = std::fs::symlink_metadata(destination)?.file_type();
+    if !destination_type.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Destination must be an existing absolute folder"));
+    }
+    let canonical_destination = std::fs::canonicalize(destination)?;
+    for source in sources {
+        validate_entry(source)?;
+        let canonical_source = std::fs::canonicalize(source)?;
+        if canonical_destination == canonical_source ||
+            (std::fs::symlink_metadata(source)?.is_dir() && canonical_destination.starts_with(&canonical_source)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "A folder cannot be transferred into itself or one of its descendants"));
+        }
+        if cut && source.parent().and_then(|parent| std::fs::canonicalize(parent).ok()).as_ref() == Some(&canonical_destination) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Item is already in that folder"));
+        }
+        let name = source.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Filesystem roots cannot be transferred"))?;
+        let target = destination.join(name);
+        match std::fs::symlink_metadata(&target) {
+            Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("Destination already contains {}", target.display()))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn validate_entry(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select an absolute file or folder path"));
+    }
+    if path.file_name().is_none() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Filesystem roots cannot be used as file operation targets"));
+    }
+    let file_type = std::fs::symlink_metadata(path)?.file_type();
+    if !(file_type.is_file() || file_type.is_dir()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select an existing file or folder"));
+    }
+    Ok(())
+}
+
+fn unconfirmed_delete_count(sources: &[PathBuf]) -> usize {
+    sources.iter().filter(|source| {
+        !matches!(
+            std::fs::symlink_metadata(source),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        )
+    }).count()
+}
+
 #[cfg(windows)]
+pub(super) fn delete_entries_to_recycle_bin(sources: &[PathBuf]) -> io::Result<DeleteOutcome> {
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
+            UI::Shell::{
+                FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+                FOF_NOCONFIRMMKDIR, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE,
+            },
+        },
+    };
+
+    validate_delete_sources(sources)?;
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+        .ok()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    struct ComApartment;
+    impl Drop for ComApartment {
+        fn drop(&mut self) { unsafe { CoUninitialize(); } }
+    }
+    let _apartment = ComApartment;
+    let operation: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    // Recycle explicitly; never fall back to a permanent delete if the shell cannot do so.
+    unsafe {
+        operation.SetOperationFlags(
+            FOF_NOCONFIRMMKDIR | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE,
+        )
+    }
+    .map_err(|error| io::Error::other(error.to_string()))?;
+
+    for source in sources {
+        let path = wide_path(source)?;
+        let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None) }
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        unsafe { operation.DeleteItem(&item, None) }
+            .map_err(|error| io::Error::other(error.to_string()))?;
+    }
+    unsafe { operation.PerformOperations() }
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let aborted = unsafe { operation.GetAnyOperationsAborted() }
+        .map(|aborted| aborted.as_bool())
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(DeleteOutcome { aborted, unconfirmed: unconfirmed_delete_count(sources) })
+}
+
+#[cfg(not(windows))]
+pub(super) fn delete_entries_to_recycle_bin(_: &[PathBuf]) -> io::Result<DeleteOutcome> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Recycle Bin is available on Windows in this build"))
+}
+
+#[cfg(windows)]
+pub(super) fn transfer_entries(sources: &[PathBuf], destination: &Path, cut: bool) -> io::Result<TransferOutcome> {
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
+            UI::Shell::{FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, FOF_NOCONFIRMMKDIR, FOFX_ADDUNDORECORD},
+        },
+    };
+
+    validate_transfer(sources, destination, cut)?;
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+        .ok()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    struct ComApartment;
+    impl Drop for ComApartment {
+        fn drop(&mut self) { unsafe { CoUninitialize(); } }
+    }
+    let _apartment = ComApartment;
+    let operation: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    unsafe { operation.SetOperationFlags(FOF_NOCONFIRMMKDIR | FOFX_ADDUNDORECORD) }
+        .map_err(|error| io::Error::other(error.to_string()))?;
+
+    let destination_wide = wide_path(destination)?;
+    let destination_item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(destination_wide.as_ptr()), None) }
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    for source in sources {
+        let source_wide = wide_path(source)?;
+        let source_item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(source_wide.as_ptr()), None) }
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        if cut {
+            unsafe { operation.MoveItem(&source_item, &destination_item, None, None) }
+        } else {
+            unsafe { operation.CopyItem(&source_item, &destination_item, None, None) }
+        }
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    }
+    unsafe { operation.PerformOperations() }.map_err(|error| io::Error::other(error.to_string()))?;
+    let aborted = unsafe { operation.GetAnyOperationsAborted() }
+        .map(|aborted| aborted.as_bool())
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let unconfirmed = sources.iter().filter(|source| {
+        let target_exists = source.file_name().is_some_and(|name| destination.join(name).exists());
+        if cut { source.exists() || !target_exists } else { !target_exists }
+    }).count();
+    Ok(TransferOutcome { aborted, unconfirmed })
+}
+
+#[cfg(not(windows))]
+pub(super) fn transfer_entries(_: &[PathBuf], _: &Path, _: bool) -> io::Result<TransferOutcome> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "File and folder transfer is available on Windows in this build"))
+}
+
+#[cfg(windows)]
+pub(super) fn open_associated(path: &Path) -> io::Result<()> {
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW},
+            UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        },
+    };
+
+    validate_entry(path)?;
+    let path = wide_path(path)?;
+    let mut execute = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        lpFile: PCWSTR(path.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut execute) }.map_err(|error| io::Error::other(error.to_string()))
+}
+
+#[cfg(not(windows))]
+pub(super) fn open_associated(_: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Open is available on Windows in this build"))
+}
+
+#[cfg(windows)]
+pub(super) fn open_with_dialog(path: &Path) -> io::Result<()> {
+    use windows::{
+        core::PCWSTR,
+        Win32::UI::Shell::{SHOpenWithDialog, OPENASINFO, OAIF_ALLOW_REGISTRATION},
+    };
+
+    validate_entry(path)?;
+    let path = wide_path(path)?;
+    let info = OPENASINFO {
+        pcszFile: PCWSTR(path.as_ptr()),
+        oaifInFlags: OAIF_ALLOW_REGISTRATION,
+        ..Default::default()
+    };
+    unsafe { SHOpenWithDialog(None, &info) }.map_err(|error| io::Error::other(error.to_string()))
+}
+
+#[cfg(not(windows))]
+pub(super) fn open_with_dialog(_: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Open With is available on Windows in this build"))
+}
+
+#[cfg(windows)]
+pub(super) fn show_properties(path: &Path) -> io::Result<()> {
+    use windows::{
+        core::PCWSTR,
+        Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW, SEE_MASK_INVOKEIDLIST},
+        Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+    };
+
+    validate_entry(path)?;
+    let path = wide_path(path)?;
+    let verb: Vec<u16> = "properties".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut execute = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_INVOKEIDLIST,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(path.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut execute) }.map_err(|error| io::Error::other(error.to_string()))
+}
+
+#[cfg(not(windows))]
+pub(super) fn show_properties(_: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Properties is available on Windows in this build"))
+}
+
+#[cfg(all(windows, test))]
 pub(super) fn copy_file_into(source: &Path, destination: &Path) -> io::Result<PathBuf> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CopyFileW(existing: *const u16, new_path: *const u16, fail_if_exists: i32) -> i32;
     }
-    if !source.is_absolute() || !std::fs::symlink_metadata(source)?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select an existing regular file"));
-    }
+    validate_entry(source)?;
     if !destination.is_absolute() || !std::fs::symlink_metadata(destination)?.is_dir() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Destination must be an existing absolute directory"));
     }
@@ -123,20 +378,13 @@ pub(super) fn copy_file_into(source: &Path, destination: &Path) -> io::Result<Pa
     Ok(target)
 }
 
-#[cfg(not(windows))]
-pub(super) fn copy_file_into(_: &Path, _: &Path) -> io::Result<PathBuf> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "Copy is available on Windows in this build"))
-}
-
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(super) fn move_file_into(source: &Path, directory: &Path) -> io::Result<PathBuf> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn MoveFileExW(existing: *const u16, new_path: *const u16, flags: u32) -> i32;
     }
-    if !source.is_absolute() || !std::fs::symlink_metadata(source)?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select an existing regular file"));
-    }
+    validate_entry(source)?;
     if !directory.is_absolute() || !std::fs::symlink_metadata(directory)?.is_dir() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Destination must be an existing absolute directory"));
     }
@@ -155,13 +403,8 @@ pub(super) fn move_file_into(source: &Path, directory: &Path) -> io::Result<Path
     Ok(target)
 }
 
-#[cfg(not(windows))]
-pub(super) fn move_file_into(_: &Path, _: &Path) -> io::Result<PathBuf> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "Move is available on Windows in this build"))
-}
-
 #[cfg(windows)]
-pub(super) fn rename_file(source: &Path, name: &str) -> io::Result<PathBuf> {
+pub(super) fn rename_entry(source: &Path, name: &str) -> io::Result<PathBuf> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn MoveFileW(existing: *const u16, new_path: *const u16) -> i32;
@@ -185,7 +428,7 @@ pub(super) fn rename_file(source: &Path, name: &str) -> io::Result<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn rename_file(_: &Path, _: &str) -> io::Result<PathBuf> {
+pub(super) fn rename_entry(_: &Path, _: &str) -> io::Result<PathBuf> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "Rename is available on Windows in this build"))
 }
 
@@ -264,6 +507,64 @@ mod tests {
         assert_eq!(children(&nested).unwrap().len(), 4);
     }
 
+    #[test]
+    fn delete_preflight_accepts_files_and_folders_but_rejects_links_and_relative_paths() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!("cai-delete-preflight-{}-{unique}", std::process::id())));
+        std::fs::create_dir(&root.0).unwrap();
+        let file = root.0.join("keep.txt");
+        let folder = root.0.join("keep-folder");
+        std::fs::write(&file, b"preserve during preflight").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+
+        assert_eq!(validate_delete_sources(&[]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(validate_delete_sources(&[PathBuf::from("relative.txt")]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(validate_delete_sources(&[PathBuf::from("/")]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        #[cfg(unix)]
+        {
+            let link = root.0.join("link.txt");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(validate_delete_sources(&[link]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
+        validate_delete_sources(std::slice::from_ref(&file)).unwrap();
+        validate_delete_sources(std::slice::from_ref(&folder)).unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), b"preserve during preflight");
+    }
+
+    #[test]
+    fn transfer_preflight_rejects_self_descendant_and_same_folder_moves() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!("cai-transfer-preflight-{}-{unique}", std::process::id())));
+        std::fs::create_dir_all(root.0.join("source/nested")).unwrap();
+        std::fs::create_dir(root.0.join("destination")).unwrap();
+        let file = root.0.join("source.txt");
+        std::fs::write(&file, b"unchanged").unwrap();
+        std::fs::write(root.0.join("destination/source.txt"), b"keep destination").unwrap();
+
+        assert_eq!(validate_transfer(&[], &root.0, false).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(validate_transfer(std::slice::from_ref(&file), Path::new("."), false).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(validate_transfer(&[root.0.join("source")], &root.0.join("source/nested"), false).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(validate_transfer(std::slice::from_ref(&file), &root.0, true).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(validate_transfer(std::slice::from_ref(&file), &root.0.join("destination"), false).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        validate_transfer(&[root.0.join("source")], &root.0.join("destination"), true).unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), b"unchanged");
+        assert_eq!(std::fs::read(root.0.join("destination/source.txt")).unwrap(), b"keep destination");
+    }
+
+    #[test]
+    fn delete_verification_counts_present_or_unavailable_paths_as_unconfirmed() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!("cai-delete-verify-{}-{unique}", std::process::id())));
+        std::fs::create_dir(&root.0).unwrap();
+        let present = root.0.join("present.txt");
+        let missing = root.0.join("missing.txt");
+        std::fs::write(&present, b"still present").unwrap();
+
+        assert_eq!(unconfirmed_delete_count(&[present.clone(), missing]), 1);
+        assert_eq!(std::fs::read(present).unwrap(), b"still present");
+    }
+
+
     #[cfg(windows)]
     #[test]
     fn native_copy_keeps_the_source_and_refuses_file_and_folder_collisions() {
@@ -321,15 +622,31 @@ mod tests {
         std::fs::write(&source, b"source bytes").unwrap();
         let occupied = root.0.join("occupied.txt");
         std::fs::write(&occupied, b"do not overwrite").unwrap();
-        assert!(rename_file(&source, "occupied.txt").is_err());
+        assert!(rename_entry(&source, "occupied.txt").is_err());
         assert_eq!(std::fs::read(&source).unwrap(), b"source bytes");
         assert_eq!(std::fs::read(&occupied).unwrap(), b"do not overwrite");
-        assert!(rename_file(&source, "../escape.txt").is_err());
-        let new = rename_file(&source, "Hồ sơ.txt").unwrap();
+        assert!(rename_entry(&source, "../escape.txt").is_err());
+        let new = rename_entry(&source, "Hồ sơ.txt").unwrap();
         assert_eq!(new, root.0.join("Hồ sơ.txt"));
         assert!(!source.exists());
         assert_eq!(std::fs::read(new).unwrap(), b"source bytes");
         assert_eq!(std::fs::read(occupied).unwrap(), b"do not overwrite");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_rename_moves_a_folder_and_preserves_its_contents() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!("cai-rename-folder-{}-{unique}", std::process::id())));
+        std::fs::create_dir_all(root.0.join("old/sub")).unwrap();
+        std::fs::write(root.0.join("old/sub/keep.txt"), b"folder bytes").unwrap();
+        std::fs::create_dir(root.0.join("occupied")).unwrap();
+
+        assert!(rename_entry(&root.0.join("old"), "occupied").is_err());
+        assert_eq!(std::fs::read(root.0.join("old/sub/keep.txt")).unwrap(), b"folder bytes");
+        let renamed = rename_entry(&root.0.join("old"), "renamed").unwrap();
+        assert_eq!(std::fs::read(renamed.join("sub/keep.txt")).unwrap(), b"folder bytes");
+        assert!(!root.0.join("old").exists());
     }
 
 }

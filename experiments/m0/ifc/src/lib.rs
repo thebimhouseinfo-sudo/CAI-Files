@@ -22,7 +22,11 @@ impl Error for LoadError {}
 
 pub struct IfcMesh {
     pub express_id: u32,
+    pub ifc_type: String,
     pub global_id: Option<String>,
+    pub name: Option<String>,
+    pub properties: Option<std::collections::BTreeMap<String, String>>,
+    pub color: [f32; 4],
     pub positions: Vec<f32>,
     pub indices: Vec<u32>,
 }
@@ -53,7 +57,11 @@ pub fn load_geometry(source: &[u8]) -> Result<IfcGeometry, LoadError> {
         geometry.mesh_parts_by_entity.entry(id).or_default().push(index);
         geometry.meshes.push(IfcMesh {
             express_id: id,
+            ifc_type: mesh.ifc_type,
             global_id: mesh.global_id.map(|s| s.to_string()),
+            name: mesh.name,
+            properties: mesh.properties,
+            color: mesh.color,
             positions: mesh.positions.into_iter().map(|x| x as f32).collect(),
             indices: mesh.indices.into_iter().map(|x| x as u32).collect(),
         });
@@ -78,6 +86,8 @@ mod tests {
         let parts = &result.mesh_parts_by_entity[&30];
         assert_eq!(parts.len(), meshes.len());
         assert!(parts.iter().all(|&i| result.meshes[i].express_id == 30));
+        assert!(meshes.iter().all(|mesh| mesh.ifc_type == "IfcDuctSegment"));
+        assert!(meshes.iter().all(|mesh| mesh.name.as_deref() == Some("Duct-01")));
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
         let mut triangles = 0;

@@ -66,7 +66,9 @@ impl Markup {
         let tool = self.tool.filter(|_| active);
         if let Some(tool) = tool {
             if response.clicked() {
-                if let Some(p) = response.interact_pointer_pos() { self.click(page, point_to_source(p, surface, turns), tool); }
+                if let Some(p) = response.interact_pointer_pos().filter(|point| surface.contains(*point)) {
+                    self.click(page, point_to_source(p, surface, turns), tool);
+                }
             }
         }
         let painter = ui.painter().with_clip_rect(surface);
