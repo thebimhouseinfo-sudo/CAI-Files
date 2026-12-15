@@ -1,5 +1,8 @@
 use std::{io::Read, path::Path};
 
+pub const INITIAL_RENDER_WIDTH: u32 = 900;
+pub const MAX_RENDER_WIDTH: u32 = 4096;
+pub const MAX_RENDER_HEIGHT: u32 = 4096;
 const MAX_PDF_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn accepts(path: &Path) -> bool {
@@ -11,7 +14,7 @@ pub fn render(base: &Path, source: &Path, index: u32, target_width: u32) -> Resu
     if !source.is_absolute() || !accepts(source) || !std::fs::symlink_metadata(source)?.is_file() {
         return Err("PDF source must be an absolute path to a regular PDF file".into());
     }
-    if !(super::pdf_preview::INITIAL_RENDER_WIDTH..=super::pdf_preview::MAX_RENDER_WIDTH).contains(&target_width) {
+    if !(INITIAL_RENDER_WIDTH..=MAX_RENDER_WIDTH).contains(&target_width) {
         return Err("PDF render width is outside the supported range".into());
     }
     // Read the selected immutable buffer for this render; never write the source.
@@ -32,7 +35,7 @@ pub fn render(base: &Path, source: &Path, index: u32, target_width: u32) -> Resu
     eprintln!("pdf: rasterize");
     let bitmap = page.render_with_config(&PdfRenderConfig::new()
         .set_target_width(target_width as i32)
-        .set_maximum_height(super::pdf_preview::MAX_RENDER_HEIGHT as i32))?;
+        .set_maximum_height(MAX_RENDER_HEIGHT as i32))?;
     eprintln!("pdf: convert raster");
     let img = bitmap.as_image()?;
     let mut png = std::io::Cursor::new(Vec::new());

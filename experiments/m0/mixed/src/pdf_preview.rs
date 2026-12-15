@@ -6,9 +6,9 @@ pub(super) struct PdfRaster {
     pub pages: u32,
 }
 
-pub(super) const INITIAL_RENDER_WIDTH: u32 = 900;
-pub(super) const MAX_RENDER_WIDTH: u32 = 4096;
-pub(super) const MAX_RENDER_HEIGHT: u32 = 4096;
+pub(super) const INITIAL_RENDER_WIDTH: u32 = super::pdf_worker::INITIAL_RENDER_WIDTH;
+pub(super) const MAX_RENDER_WIDTH: u32 = super::pdf_worker::MAX_RENDER_WIDTH;
+pub(super) const MAX_RENDER_HEIGHT: u32 = super::pdf_worker::MAX_RENDER_HEIGHT;
 const MAX_RENDER_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_PNG_BYTES: u64 = 32 * 1024 * 1024;
 
