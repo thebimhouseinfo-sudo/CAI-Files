@@ -138,18 +138,26 @@ impl Mode {
 mod tests {
     use super::*;
 
+    fn run_without_renderer(ctx: &egui::Context, system_theme: egui::Theme) {
+        let mut output = ctx.run_ui(
+            egui::RawInput { system_theme: Some(system_theme), ..Default::default() },
+            |_| {},
+        );
+        output.textures_delta.clear();
+    }
+
     #[test]
     fn installs_both_slots_and_obeys_explicit_choice() {
         let ctx = egui::Context::default();
         Mode::Dark.install(&ctx);
         for os in [egui::Theme::Light, egui::Theme::Dark] {
-            let _ = ctx.run_ui(egui::RawInput { system_theme: Some(os), ..Default::default() }, |_| {});
+            run_without_renderer(&ctx, os);
             assert_eq!(ctx.theme(), egui::Theme::Dark);
             assert_eq!(ctx.style_of(egui::Theme::Dark).visuals.panel_fill, rgb(0x25272b));
             assert_eq!(ctx.style_of(egui::Theme::Light).visuals.panel_fill, rgb(0xf6f7f9));
         }
         Mode::Light.activate(&ctx);
-        let _ = ctx.run_ui(egui::RawInput { system_theme: Some(egui::Theme::Dark), ..Default::default() }, |_| {});
+        run_without_renderer(&ctx, egui::Theme::Dark);
         assert_eq!(ctx.theme(), egui::Theme::Light);
     }
 

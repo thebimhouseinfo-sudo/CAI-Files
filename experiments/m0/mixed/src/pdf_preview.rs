@@ -6,17 +6,33 @@ pub(super) struct PdfRaster {
     pub pages: u32,
 }
 
+pub(super) const INITIAL_RENDER_WIDTH: u32 = 900;
+pub(super) const MAX_RENDER_WIDTH: u32 = 4096;
+pub(super) const MAX_RENDER_HEIGHT: u32 = 4096;
+const MAX_RENDER_PIXELS: u64 = 16 * 1024 * 1024;
+const MAX_PNG_BYTES: u64 = 32 * 1024 * 1024;
+
 pub(super) fn raster(path: &Path, page: u32) -> Result<image::RgbaImage, String> {
-    render(path, page).map(|result| result.image)
+    render(path, page, INITIAL_RENDER_WIDTH).map(|result| result.image)
 }
 
-pub(super) fn render(path: &Path, page: u32) -> Result<PdfRaster, String> {
+pub(super) fn render_width_for(required: u32) -> u32 {
+    if required <= INITIAL_RENDER_WIDTH {
+        return INITIAL_RENDER_WIDTH;
+    }
+    let rounded = required.saturating_add(255) / 256 * 256;
+    rounded.min(MAX_RENDER_WIDTH)
+}
+
+pub(super) fn render(path: &Path, page: u32, target_width: u32) -> Result<PdfRaster, String> {
     const DEADLINE: Duration = Duration::from_secs(20);
-    const MAX_PNG: u64 = 8 * 1024 * 1024;
     const MAX_DIAGNOSTIC: u64 = 16 * 1024;
 
+    if !(INITIAL_RENDER_WIDTH..=MAX_RENDER_WIDTH).contains(&target_width) {
+        return Err("PDF render width is outside the supported range".into());
+    }
     let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-    command.arg("--pdf-worker").arg(path).arg(page.to_string())
+    command.arg("--pdf-worker").arg(path).arg(page.to_string()).arg(target_width.to_string())
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -28,7 +44,7 @@ pub(super) fn render(path: &Path, page: u32) -> Result<PdfRaster, String> {
     let err = child.stderr.take().expect("configured pipe");
     let raster = thread::spawn(move || {
         let mut bytes = Vec::new();
-        out.take(MAX_PNG + 1).read_to_end(&mut bytes).map(|_| bytes)
+        out.take(MAX_PNG_BYTES + 1).read_to_end(&mut bytes).map(|_| bytes)
     });
     let diagnostic = thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -58,9 +74,12 @@ pub(super) fn render(path: &Path, page: u32) -> Result<PdfRaster, String> {
         let detail = if detail.trim().is_empty() { "no error detail" } else { detail.trim() };
         return Err(format!("PDF worker exited with {status}: {detail}"));
     }
-    if bytes.len() as u64 > MAX_PNG { return Err("PDF raster is too large".into()); }
+    if bytes.len() as u64 > MAX_PNG_BYTES { return Err("PDF raster is too large".into()); }
     let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|e| e.to_string())?.to_rgba8();
-    if img.width() == 0 || img.height() == 0 || img.width() > 900 || img.height() > 1200 { 
+    if img.width() == 0 || img.height() == 0
+        || img.width() > target_width
+        || img.height() > MAX_RENDER_HEIGHT
+        || u64::from(img.width()) * u64::from(img.height()) > MAX_RENDER_PIXELS {
         return Err("PDF raster dimensions are outside the expected envelope".into());
     }
     let pages = String::from_utf8_lossy(&error).lines()
@@ -69,4 +88,18 @@ pub(super) fn render(path: &Path, page: u32) -> Result<PdfRaster, String> {
         .filter(|&count| page < count)
         .ok_or("Missing or invalid PDF page count")?;
     Ok(PdfRaster { image: img, pages })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_width_is_rounded_and_bounded() {
+        assert_eq!(render_width_for(0), INITIAL_RENDER_WIDTH);
+        assert_eq!(render_width_for(900), INITIAL_RENDER_WIDTH);
+        assert_eq!(render_width_for(901), 1024);
+        assert_eq!(render_width_for(4096), MAX_RENDER_WIDTH);
+        assert_eq!(render_width_for(u32::MAX), MAX_RENDER_WIDTH);
+    }
 }

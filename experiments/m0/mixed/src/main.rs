@@ -82,9 +82,7 @@ impl CameraPose {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewSnap {
     Top,
-    Bottom,
-    FrontBack,
-    Left,
+    Front,
     Right,
     IsoTopLeft,
     IsoTopRight,
@@ -152,18 +150,45 @@ fn snap_camera(pose: &mut CameraPose, snap: ViewSnap) {
     let isometric_pitch = 35.264_f32.to_radians();
     match snap {
         ViewSnap::Top => (pose.yaw, pose.pitch) = (0.0, quarter),
-        ViewSnap::Bottom => (pose.yaw, pose.pitch) = (0.0, -quarter),
-        ViewSnap::FrontBack => {
-            pose.yaw = if pose.yaw.cos() >= 0.0 { std::f32::consts::PI } else { 0.0 };
-            pose.pitch = 0.0;
-        }
-        ViewSnap::Left => (pose.yaw, pose.pitch) = (-quarter, 0.0),
+        ViewSnap::Front => (pose.yaw, pose.pitch) = (0.0, 0.0),
         ViewSnap::Right => (pose.yaw, pose.pitch) = (quarter, 0.0),
         ViewSnap::IsoTopLeft => (pose.yaw, pose.pitch) = (-diagonal, isometric_pitch),
-        ViewSnap::IsoTopRight => (pose.yaw, pose.pitch) = (diagonal, isometric_pitch),
-        ViewSnap::IsoBottomLeft => (pose.yaw, pose.pitch) = (-3.0 * diagonal, -isometric_pitch),
-        ViewSnap::IsoBottomRight => (pose.yaw, pose.pitch) = (3.0 * diagonal, -isometric_pitch),
+        ViewSnap::IsoTopRight => (pose.yaw, pose.pitch) = (3.0 * diagonal, isometric_pitch),
+        ViewSnap::IsoBottomLeft => (pose.yaw, pose.pitch) = (-diagonal, -isometric_pitch),
+        ViewSnap::IsoBottomRight => (pose.yaw, pose.pitch) = (diagonal, -isometric_pitch),
     }
+}
+
+fn view_snap_active(pose: CameraPose, snap: ViewSnap) -> bool {
+    if snap == ViewSnap::Top {
+        return (pose.pitch - std::f32::consts::FRAC_PI_2).abs() < 0.02;
+    }
+    let mut target = pose;
+    snap_camera(&mut target, snap);
+    let yaw_delta = (pose.yaw - target.yaw + std::f32::consts::PI)
+        .rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    yaw_delta.abs() < 0.02 && (pose.pitch - target.pitch).abs() < 0.02
+}
+
+fn north_up_available(pose: CameraPose) -> bool {
+    let yaw_delta = (pose.yaw + std::f32::consts::PI)
+        .rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    view_snap_active(pose, ViewSnap::Top) && yaw_delta.abs() > 0.02
+}
+
+fn view_pad_label(pose: CameraPose) -> &'static str {
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let pitch_tolerance = 0.02;
+    if (pose.pitch - quarter).abs() < pitch_tolerance { return "Top"; }
+    if (pose.pitch + quarter).abs() < pitch_tolerance { return "Bottom"; }
+    if pose.pitch.abs() < pitch_tolerance {
+        let yaw = pose.yaw.rem_euclid(std::f32::consts::TAU);
+        if yaw < pitch_tolerance || (std::f32::consts::TAU - yaw) < pitch_tolerance { return "Front"; }
+        if (yaw - std::f32::consts::PI).abs() < pitch_tolerance { return "Back"; }
+        if (yaw - quarter).abs() < pitch_tolerance { return "Right"; }
+        if (yaw - 3.0 * quarter).abs() < pitch_tolerance { return "Left"; }
+    }
+    "ISO"
 }
 
 fn entity_screen_bounds(
@@ -222,6 +247,24 @@ fn box_selected_entities(
     }).collect()
 }
 
+fn selected_bounds_center(
+    bounds: &std::collections::BTreeMap<u32, ifc_scene::Bounds3>,
+    selected: &std::collections::BTreeSet<u32>,
+) -> Option<[f32; 3]> {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    let mut found = false;
+    for entity in selected {
+        let Some(bounds) = bounds.get(entity) else { continue; };
+        for axis in 0..3 {
+            min[axis] = min[axis].min(bounds.min[axis]);
+            max[axis] = max[axis].max(bounds.max[axis]);
+        }
+        found = true;
+    }
+    found.then(|| std::array::from_fn(|axis| (min[axis] + max[axis]) * 0.5))
+}
+
 fn pick_entity(view: &IfcView, camera: &td::Camera, pixel: (f32, f32)) -> Result<Option<u32>, String> {
     let visible_entities: std::collections::BTreeSet<_> = view.parts.iter()
         .filter_map(|(&id, parts)| view.visible.any_shown(parts).then_some(id))
@@ -238,11 +281,17 @@ fn pick_entity(view: &IfcView, camera: &td::Camera, pixel: (f32, f32)) -> Result
         .copied()))
 }
 
-fn ifc_view_pad_rect(viewport: egui::Rect) -> egui::Rect {
+fn ifc_view_pad_rect(viewport: egui::Rect, north_up: bool) -> egui::Rect {
     egui::Rect::from_min_size(
-        egui::pos2(viewport.right() - 192.0, viewport.top() + 8.0),
-        egui::vec2(184.0, 108.0),
+        egui::pos2(viewport.right() - 104.0, viewport.top() + 8.0),
+        egui::vec2(96.0, if north_up { 118.0 } else { 96.0 }),
     )
+}
+
+fn ifc_pad_snap_button(ui: &mut egui::Ui, pose: CameraPose, snap: ViewSnap, label: &str, tooltip: &str) -> bool {
+    ui.add_sized([26.0, 26.0], egui::Button::new(label).selected(view_snap_active(pose, snap)))
+        .on_hover_text(tooltip)
+        .clicked()
 }
 
 fn show_ifc_view_pad(
@@ -254,47 +303,52 @@ fn show_ifc_view_pad(
     let mut changed = false;
     egui::Area::new(egui::Id::new(("ifc-view-pad", index)))
         .order(egui::Order::Foreground)
-        .fixed_pos(ifc_view_pad_rect(viewport).min)
+        .fixed_pos(ifc_view_pad_rect(viewport, north_up_available(*pose)).min)
         .show(context, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_min_width(164.0);
+                if north_up_available(*pose) {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_sized([36.0, 20.0], egui::Button::new("↑ N"))
+                            .on_hover_text("North Up")
+                            .clicked() {
+                            pose.yaw = 0.0;
+                            changed = true;
+                        }
+                    });
+                }
                 egui::Grid::new(("ifc-view-pad-grid", index))
                     .spacing(egui::vec2(2.0, 2.0))
                     .show(ui, |ui| {
-                        for (snap, label) in [
-                            (ViewSnap::IsoTopLeft, "TL"),
-                            (ViewSnap::Top, "Top"),
-                            (ViewSnap::IsoTopRight, "TR"),
+                        for (snap, label, tooltip) in [
+                            (ViewSnap::IsoTopLeft, "↖", "ISO · Front / Left / Top"),
+                            (ViewSnap::Top, "T", "Top"),
+                            (ViewSnap::IsoTopRight, "↗", "ISO · Back / Right / Top"),
                         ] {
-                            if ui.add_sized([50.0, 28.0], egui::Button::new(label)).clicked() {
+                            if ifc_pad_snap_button(ui, *pose, snap, label, tooltip) {
                                 snap_camera(pose, snap);
                                 changed = true;
                             }
                         }
                         ui.end_row();
-                        for (snap, label) in [
-                            (ViewSnap::Left, "Left"),
-                            (ViewSnap::FrontBack, "F/B"),
-                            (ViewSnap::Right, "Right"),
-                        ] {
-                            let response = ui.add_sized([50.0, 28.0], egui::Button::new(label));
-                            let response = if snap == ViewSnap::FrontBack {
-                                response.on_hover_text("Front / Back")
-                            } else {
-                                response
-                            };
-                            if response.clicked() {
-                                snap_camera(pose, snap);
-                                changed = true;
-                            }
+                        if ifc_pad_snap_button(ui, *pose, ViewSnap::Front, "F", "Front") {
+                            snap_camera(pose, ViewSnap::Front);
+                            changed = true;
+                        }
+                        ui.add_sized([26.0, 26.0], egui::Button::new(view_pad_label(*pose))
+                            .selected(true).sense(egui::Sense::hover()));
+                        if ifc_pad_snap_button(ui, *pose, ViewSnap::Right, "R", "Right") {
+                            snap_camera(pose, ViewSnap::Right);
+                            changed = true;
                         }
                         ui.end_row();
-                        for (snap, label) in [
-                            (ViewSnap::IsoBottomLeft, "BL"),
-                            (ViewSnap::Bottom, "Bottom"),
-                            (ViewSnap::IsoBottomRight, "BR"),
+                        for (snap, label, tooltip) in [
+                            (ViewSnap::IsoBottomLeft, "↙", "ISO · Front / Left / Bottom"),
+                            (ViewSnap::IsoBottomRight, "↘", "ISO · Front / Right / Bottom"),
                         ] {
-                            if ui.add_sized([50.0, 28.0], egui::Button::new(label)).clicked() {
+                            if snap == ViewSnap::IsoBottomRight {
+                                let _ = ui.allocate_space(egui::vec2(26.0, 26.0));
+                            }
+                            if ifc_pad_snap_button(ui, *pose, snap, label, tooltip) {
                                 snap_camera(pose, snap);
                                 changed = true;
                             }
@@ -345,6 +399,7 @@ impl IfcView {
     }
 
     fn set_selection(&mut self, selection: std::collections::BTreeSet<u32>) {
+        self.pose.target = selected_bounds_center(&self.bounds, &selection).unwrap_or(self.pose.center);
         if self.selected == selection { return; }
         let changed: Vec<_> = self.selected.symmetric_difference(&selection).copied().collect();
         self.selected = selection;
@@ -414,6 +469,24 @@ fn raster_fit_scale(available: egui::Vec2, extent: egui::Vec2, fit: shell::Raste
         shell::RasterFit::Width => available.x / extent.x,
     };
     scale.max(0.01)
+}
+
+fn pdf_render_target_width(
+    native: egui::Vec2,
+    available: egui::Vec2,
+    fit: shell::RasterFit,
+    zoom: f32,
+    turns: u8,
+    pixels_per_point: f32,
+) -> u32 {
+    let scale = raster_fit_scale(available, raster_extent(native, turns), fit) * zoom;
+    let required = native.x * scale * pixels_per_point;
+    if !required.is_finite() {
+        return pdf_preview::INITIAL_RENDER_WIDTH;
+    }
+    (required.ceil() as u32)
+        .max(pdf_preview::INITIAL_RENDER_WIDTH)
+        .min(pdf_preview::MAX_RENDER_WIDTH)
 }
 
 fn zoom_raster_at_anchor(
@@ -565,7 +638,8 @@ impl Probe {
             (rect.width() * pixels_per_point).round().max(1.0) as u32,
             (rect.height() * pixels_per_point).round().max(1.0) as u32,
         );
-        let pad_rect = ifc_view_pad_rect(rect);
+        let show_north_up = self.shell.ifc(index).is_some_and(|view| north_up_available(view.pose));
+        let pad_rect = ifc_view_pad_rect(rect, show_north_up);
         let pointer = ui.input(|input| input.pointer.interact_pos());
         let over_pad = pointer.is_some_and(|point| pad_rect.contains(point));
         let mut activated = response.clicked() || response.dragged();
@@ -581,6 +655,9 @@ impl Probe {
             activated = true;
         } else if response.dragged_by(egui::PointerButton::Primary)
             && ui.input(|input| input.modifiers.shift) && !over_pad {
+            if let Some(pivot) = selected_bounds_center(&view.bounds, &view.selected) {
+                view.pose.target = pivot;
+            }
             orbit_pose(&mut view.pose, response.drag_motion());
             activated = true;
         }
@@ -745,6 +822,7 @@ impl Probe {
         let mut zoom = self.shell.raster_zoom(index);
         let fit = self.shell.raster_fit(index);
         let pan = self.shell.raster_pan(index);
+        let pixels_per_point = ui.pixels_per_point();
         if let Some(compare) = self.shell.comparison(index) {
             if let Some(other) = self.raster_descriptor(compare.other) {
                 let available = ui.available_size().max(egui::vec2(1.0, 1.0));
@@ -771,6 +849,10 @@ impl Probe {
                     interacted = true;
                 }
                 self.shell.set_raster_view(index, zoom, pan);
+                let required_width = pdf_render_target_width(
+                    primary.1, available, fit, zoom, turns, pixels_per_point,
+                );
+                self.shell.ensure_pdf_resolution(ui.ctx(), index, required_width);
                 let mut compare = compare;
                 if response.dragged_by(egui::PointerButton::Primary) {
                     self.shell.pan_comparison_top(index, response.drag_motion(), scale);
@@ -788,11 +870,16 @@ impl Probe {
             }
         }
         let page = self.shell.markup_page(index);
+        let available = ui.available_size().max(egui::vec2(1.0, 1.0));
         let (activate, zoom, pan) = show_raster(
             ui, primary.0, primary.1, fit, zoom, pan, turns,
             &mut self.shell.markup, page, self.active == index,
         );
         self.shell.set_raster_view(index, zoom, pan);
+        let required_width = pdf_render_target_width(
+            primary.1, available, fit, zoom, turns, pixels_per_point,
+        );
+        self.shell.ensure_pdf_resolution(ui.ctx(), index, required_width);
         if activate {
             self.shell.activate(&mut self.active, index);
         }
@@ -865,11 +952,18 @@ fn run() -> Fallible<()> {
             let path = args.next().map(PathBuf::from).ok_or("expected PDF path")?;
             let page: u32 = args.next().ok_or("expected zero-based page number")?
                 .to_str().ok_or("invalid page number")?.parse()?;
-            if args.next().is_some() { return Err("unexpected PDF argument".into()); }
-            if verb.as_deref().and_then(|v| v.to_str()) == Some("--pdf-worker") {
-                pdf_worker::render(&base, &path, page)
+            let worker = verb.as_deref().and_then(|v| v.to_str()) == Some("--pdf-worker");
+            let target_width = if worker {
+                args.next().ok_or("expected PDF render width")?
+                    .to_str().ok_or("invalid PDF render width")?.parse()?
             } else {
-                let rendered = pdf_preview::render(&path, page)?;
+                pdf_preview::INITIAL_RENDER_WIDTH
+            };
+            if args.next().is_some() { return Err("unexpected PDF argument".into()); }
+            if worker {
+                pdf_worker::render(&base, &path, page, target_width)
+            } else {
+                let rendered = pdf_preview::render(&path, page, target_width)?;
                 println!("PASS: selected PDF page {page} raster={}x{} pages={}", rendered.image.width(), rendered.image.height(), rendered.pages);
                 Ok(())
             }
@@ -953,6 +1047,18 @@ mod camera_tests {
     }
 
     #[test]
+    fn pdf_render_resolution_tracks_zoom_and_is_bounded() {
+        let native = egui::vec2(900.0, 1200.0);
+        let viewport = egui::vec2(600.0, 800.0);
+        let initial = pdf_render_target_width(native, viewport, shell::RasterFit::Page, 1.0, 0, 1.0);
+        let zoomed = pdf_render_target_width(native, viewport, shell::RasterFit::Page, 2.0, 0, 2.0);
+        let capped = pdf_render_target_width(native, viewport, shell::RasterFit::Page, 4.0, 0, 4.0);
+        assert_eq!(initial, pdf_preview::INITIAL_RENDER_WIDTH);
+        assert_eq!(zoomed, 2400);
+        assert_eq!(capped, pdf_preview::MAX_RENDER_WIDTH);
+    }
+
+    #[test]
     fn pan_moves_target_in_camera_plane_with_drag_direction() {
         let drag = egui::vec2(12.0, 18.0);
         let flat = pan_delta(drag, 600.0, 8.0, 0.0, 0.0);
@@ -990,15 +1096,54 @@ mod camera_tests {
         let mut pose = CameraPose::new([0.0; 3], 10.0);
         snap_camera(&mut pose, ViewSnap::Top);
         assert!((pose.pitch - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
-        snap_camera(&mut pose, ViewSnap::Left);
-        assert!((pose.yaw + std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        snap_camera(&mut pose, ViewSnap::Right);
+        assert!((pose.yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         assert_eq!(pose.pitch, 0.0);
+        snap_camera(&mut pose, ViewSnap::IsoTopRight);
+        assert!((pose.yaw - 3.0 * std::f32::consts::FRAC_PI_4).abs() < 1e-6);
+        assert!(view_snap_active(pose, ViewSnap::IsoTopRight));
+        assert_eq!(view_pad_label(pose), "ISO");
+        snap_camera(&mut pose, ViewSnap::Front);
+        assert_eq!(view_pad_label(pose), "Front");
     }
 
     #[test]
     fn view_pad_fits_within_a_regular_viewport() {
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
-        assert!(viewport.contains_rect(ifc_view_pad_rect(viewport)));
+        let pad = ifc_view_pad_rect(viewport, false);
+        assert!(viewport.contains_rect(pad));
+        assert_eq!(pad.width(), 96.0);
+        assert_eq!(pad.right(), viewport.right() - 8.0);
+        assert_eq!(pad.top(), viewport.top() + 8.0);
+
+        let north_up_pad = ifc_view_pad_rect(viewport, true);
+        assert!(viewport.contains_rect(north_up_pad));
+        assert_eq!(north_up_pad.height(), 118.0);
+    }
+
+    #[test]
+    fn north_up_control_is_only_available_for_rotated_top_view() {
+        let mut pose = CameraPose::new([0.0; 3], 10.0);
+        snap_camera(&mut pose, ViewSnap::Top);
+        assert!(!north_up_available(pose));
+
+        pose.yaw = 0.4;
+        assert!(north_up_available(pose));
+        assert_eq!(view_pad_label(pose), "Top");
+
+        snap_camera(&mut pose, ViewSnap::Front);
+        assert!(!north_up_available(pose));
+    }
+
+    #[test]
+    fn selected_entity_bounds_define_the_orbit_center() {
+        let bounds = std::collections::BTreeMap::from([
+            (1, ifc_scene::Bounds3 { min: [0.0, 0.0, 0.0], max: [2.0, 4.0, 2.0] }),
+            (2, ifc_scene::Bounds3 { min: [4.0, -2.0, 2.0], max: [8.0, 2.0, 6.0] }),
+        ]);
+        let selection = std::collections::BTreeSet::from([1, 2]);
+        assert_eq!(selected_bounds_center(&bounds, &selection), Some([4.0, 1.0, 3.0]));
+        assert_eq!(selected_bounds_center(&bounds, &std::collections::BTreeSet::new()), None);
     }
 
     #[test]
@@ -1017,7 +1162,7 @@ mod camera_tests {
     fn orthographic_fit_uses_world_space_view_height() {
         let viewport = td::Viewport::new_at_origo(800, 600);
         let mut pose = CameraPose::new([0.0; 3], 10.0);
-        snap_camera(&mut pose, ViewSnap::FrontBack);
+        snap_camera(&mut pose, ViewSnap::Front);
         let camera = camera_for_pose(pose, viewport);
         let target = td::vec3(0.0, 0.0, 0.0);
         let above = td::vec3(0.0, 1.0, 0.0);
