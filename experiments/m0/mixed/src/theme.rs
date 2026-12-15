@@ -41,38 +41,74 @@ const fn rgb(hex: u32) -> Color32 {
 
 impl Mode {
     pub fn read(raw: Option<&str>) -> Self {
-        if raw == Some("light") { Self::Light } else { Self::Dark }
+        if raw == Some("light") {
+            Self::Light
+        } else {
+            Self::Dark
+        }
     }
 
     pub fn stored(self) -> &'static str {
-        match self { Self::Dark => "dark", Self::Light => "light" }
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
     }
 
     fn egui_theme(self) -> egui::Theme {
-        match self { Self::Dark => egui::Theme::Dark, Self::Light => egui::Theme::Light }
+        match self {
+            Self::Dark => egui::Theme::Dark,
+            Self::Light => egui::Theme::Light,
+        }
     }
 
     pub fn palette(self) -> Palette {
         match self {
             // Explorer concept 0.6: app, menu, activity bar, docbar, toolbar and status CSS.
             Self::Dark => Palette {
-                background: rgb(0x202226), panel: rgb(0x25272b), header: rgb(0x303237),
-                menu: rgb(0x27292d), ribbon: rgb(0x33363b), toolbar: rgb(0x292c31),
-                activity: rgb(0x292b30), activity_selected: rgb(0x35383e),
-                docbar: rgb(0x26292d), status: rgb(0x25282d), workspace: rgb(0x171b20),
-                border: rgb(0x3b3d42), primary: rgb(0xd7dbe0), secondary: rgb(0xa5adb6),
-                accent: rgb(0x6ba5dc), success: rgb(0x94c4a0), hover: rgb(0x3b4047),
-                selected: rgb(0x37414d), selected_text: rgb(0xe3efff), tab_indicator: rgb(0x8bb4da),
+                background: rgb(0x202226),
+                panel: rgb(0x25272b),
+                header: rgb(0x303237),
+                menu: rgb(0x27292d),
+                ribbon: rgb(0x33363b),
+                toolbar: rgb(0x292c31),
+                activity: rgb(0x292b30),
+                activity_selected: rgb(0x35383e),
+                docbar: rgb(0x26292d),
+                status: rgb(0x25282d),
+                workspace: rgb(0x171b20),
+                border: rgb(0x3b3d42),
+                primary: rgb(0xd7dbe0),
+                secondary: rgb(0xa5adb6),
+                accent: rgb(0x6ba5dc),
+                success: rgb(0x94c4a0),
+                hover: rgb(0x3b4047),
+                selected: rgb(0x37414d),
+                selected_text: rgb(0xe3efff),
+                tab_indicator: rgb(0x8bb4da),
                 activity_indicator: rgb(0x8ab5db),
             },
             Self::Light => Palette {
-                background: rgb(0xf0f2f5), panel: rgb(0xf6f7f9), header: rgb(0xe4e8ed),
-                menu: rgb(0xeff1f4), ribbon: rgb(0xe9edf2), toolbar: rgb(0xeff2f6),
-                activity: rgb(0xe9edf2), activity_selected: rgb(0xdbe5f1),
-                docbar: rgb(0xe8edf2), status: rgb(0xecf0f5), workspace: rgb(0xfbfcfd),
-                border: rgb(0xbac4d0), primary: rgb(0x202a36), secondary: rgb(0x4c5664),
-                accent: rgb(0x275e96), success: rgb(0x2b6749), hover: rgb(0xe0e8f2),
-                selected: rgb(0xd8e6f5), selected_text: rgb(0x123653), tab_indicator: rgb(0x275e96),
+                background: rgb(0xf0f2f5),
+                panel: rgb(0xf6f7f9),
+                header: rgb(0xe4e8ed),
+                menu: rgb(0xeff1f4),
+                ribbon: rgb(0xe9edf2),
+                toolbar: rgb(0xeff2f6),
+                activity: rgb(0xe9edf2),
+                activity_selected: rgb(0xdbe5f1),
+                docbar: rgb(0xe8edf2),
+                status: rgb(0xecf0f5),
+                workspace: rgb(0xfbfcfd),
+                border: rgb(0xbac4d0),
+                primary: rgb(0x202a36),
+                secondary: rgb(0x4c5664),
+                accent: rgb(0x275e96),
+                success: rgb(0x2b6749),
+                hover: rgb(0xe0e8f2),
+                selected: rgb(0xd8e6f5),
+                selected_text: rgb(0x123653),
+                tab_indicator: rgb(0x275e96),
                 activity_indicator: rgb(0x275e96),
             },
         }
@@ -80,7 +116,10 @@ impl Mode {
 
     pub fn visuals(self) -> egui::Visuals {
         let p = self.palette();
-        let mut v = match self { Self::Dark => egui::Visuals::dark(), Self::Light => egui::Visuals::light() };
+        let mut v = match self {
+            Self::Dark => egui::Visuals::dark(),
+            Self::Light => egui::Visuals::light(),
+        };
         v.panel_fill = p.panel;
         v.window_fill = p.header;
         v.window_stroke = Stroke::new(1.0, p.border);
@@ -121,8 +160,10 @@ impl Mode {
                 s.spacing.item_spacing = egui::vec2(5.0, 4.0);
                 s.spacing.button_padding = egui::vec2(7.0, 3.0);
                 s.spacing.interact_size.y = 22.0;
-                s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(12.0));
-                s.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(12.0));
+                s.text_styles
+                    .insert(egui::TextStyle::Body, egui::FontId::proportional(12.0));
+                s.text_styles
+                    .insert(egui::TextStyle::Button, egui::FontId::proportional(12.0));
             });
         }
         self.activate(ctx);
@@ -140,7 +181,10 @@ mod tests {
 
     fn run_without_renderer(ctx: &egui::Context, system_theme: egui::Theme) {
         let mut output = ctx.run_ui(
-            egui::RawInput { system_theme: Some(system_theme), ..Default::default() },
+            egui::RawInput {
+                system_theme: Some(system_theme),
+                ..Default::default()
+            },
             |_| {},
         );
         output.textures_delta.clear();
@@ -153,8 +197,14 @@ mod tests {
         for os in [egui::Theme::Light, egui::Theme::Dark] {
             run_without_renderer(&ctx, os);
             assert_eq!(ctx.theme(), egui::Theme::Dark);
-            assert_eq!(ctx.style_of(egui::Theme::Dark).visuals.panel_fill, rgb(0x25272b));
-            assert_eq!(ctx.style_of(egui::Theme::Light).visuals.panel_fill, rgb(0xf6f7f9));
+            assert_eq!(
+                ctx.style_of(egui::Theme::Dark).visuals.panel_fill,
+                rgb(0x25272b)
+            );
+            assert_eq!(
+                ctx.style_of(egui::Theme::Light).visuals.panel_fill,
+                rgb(0xf6f7f9)
+            );
         }
         Mode::Light.activate(&ctx);
         run_without_renderer(&ctx, egui::Theme::Dark);
@@ -175,7 +225,11 @@ mod tests {
         fn l(c: Color32) -> f64 {
             let linear = |v: u8| {
                 let f = f64::from(v) / 255.0;
-                if f <= 0.04045 { f / 12.92 } else { ((f + 0.055) / 1.055).powf(2.4) }
+                if f <= 0.04045 {
+                    f / 12.92
+                } else {
+                    ((f + 0.055) / 1.055).powf(2.4)
+                }
             };
             0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
         }
@@ -185,10 +239,27 @@ mod tests {
         }
         for mode in [Mode::Dark, Mode::Light] {
             let p = mode.palette();
-            for bg in [p.background, p.panel, p.header, p.menu, p.ribbon, p.toolbar, p.activity, p.activity_selected,
-                p.docbar, p.status, p.workspace, p.hover, p.selected] {
+            for bg in [
+                p.background,
+                p.panel,
+                p.header,
+                p.menu,
+                p.ribbon,
+                p.toolbar,
+                p.activity,
+                p.activity_selected,
+                p.docbar,
+                p.status,
+                p.workspace,
+                p.hover,
+                p.selected,
+            ] {
                 assert!(contrast(p.primary, bg) >= 4.5);
-                assert!(contrast(p.secondary, bg) >= 4.5, "{mode:?} secondary on {bg:?}: {:.2}", contrast(p.secondary, bg));
+                assert!(
+                    contrast(p.secondary, bg) >= 4.5,
+                    "{mode:?} secondary on {bg:?}: {:.2}",
+                    contrast(p.secondary, bg)
+                );
             }
             assert!(contrast(p.selected_text, p.selected) >= 4.5);
             assert!(contrast(p.success, p.status) >= 4.5);

@@ -1,5 +1,11 @@
 //! Parent-side process isolation for PDFium preview. No GUI dependencies.
-use std::{io::Read, path::Path, process::{Command, Stdio}, thread, time::{Duration, Instant}};
+use std::{
+    io::Read,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 pub(super) struct PdfRaster {
     pub image: image::RgbaImage,
@@ -32,8 +38,14 @@ pub(super) fn render(path: &Path, page: u32, target_width: u32) -> Result<PdfRas
         return Err("PDF render width is outside the supported range".into());
     }
     let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-    command.arg("--pdf-worker").arg(path).arg(page.to_string()).arg(target_width.to_string())
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .arg("--pdf-worker")
+        .arg(path)
+        .arg(page.to_string())
+        .arg(target_width.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -44,11 +56,15 @@ pub(super) fn render(path: &Path, page: u32, target_width: u32) -> Result<PdfRas
     let err = child.stderr.take().expect("configured pipe");
     let raster = thread::spawn(move || {
         let mut bytes = Vec::new();
-        out.take(MAX_PNG_BYTES + 1).read_to_end(&mut bytes).map(|_| bytes)
+        out.take(MAX_PNG_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
     });
     let diagnostic = thread::spawn(move || {
         let mut bytes = Vec::new();
-        err.take(MAX_DIAGNOSTIC + 1).read_to_end(&mut bytes).map(|_| bytes)
+        err.take(MAX_DIAGNOSTIC + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
     });
     let start = Instant::now();
     let status = loop {
@@ -67,22 +83,39 @@ pub(super) fn render(path: &Path, page: u32, target_width: u32) -> Result<PdfRas
             }
         }
     };
-    let bytes = raster.join().map_err(|_| "Cannot collect PDF raster")?.map_err(|e| e.to_string())?;
-    let error = diagnostic.join().map_err(|_| "Cannot collect PDF worker diagnostics")?.map_err(|e| e.to_string())?;
+    let bytes = raster
+        .join()
+        .map_err(|_| "Cannot collect PDF raster")?
+        .map_err(|e| e.to_string())?;
+    let error = diagnostic
+        .join()
+        .map_err(|_| "Cannot collect PDF worker diagnostics")?
+        .map_err(|e| e.to_string())?;
     if !status.success() {
         let detail = String::from_utf8_lossy(&error);
-        let detail = if detail.trim().is_empty() { "no error detail" } else { detail.trim() };
+        let detail = if detail.trim().is_empty() {
+            "no error detail"
+        } else {
+            detail.trim()
+        };
         return Err(format!("PDF worker exited with {status}: {detail}"));
     }
-    if bytes.len() as u64 > MAX_PNG_BYTES { return Err("PDF raster is too large".into()); }
-    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|e| e.to_string())?.to_rgba8();
-    if img.width() == 0 || img.height() == 0
+    if bytes.len() as u64 > MAX_PNG_BYTES {
+        return Err("PDF raster is too large".into());
+    }
+    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?
+        .to_rgba8();
+    if img.width() == 0
+        || img.height() == 0
         || img.width() > target_width
         || img.height() > MAX_RENDER_HEIGHT
-        || u64::from(img.width()) * u64::from(img.height()) > MAX_RENDER_PIXELS {
+        || u64::from(img.width()) * u64::from(img.height()) > MAX_RENDER_PIXELS
+    {
         return Err("PDF raster dimensions are outside the expected envelope".into());
     }
-    let pages = String::from_utf8_lossy(&error).lines()
+    let pages = String::from_utf8_lossy(&error)
+        .lines()
         .find_map(|line| line.strip_prefix("CAI_PDF_PAGE_COUNT="))
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|&count| page < count)

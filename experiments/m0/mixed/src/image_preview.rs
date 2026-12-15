@@ -1,5 +1,9 @@
 //! Local PNG preview, decoded off the UI thread from an explicit selection.
-use std::{fs, io::{self, Cursor, Read}, path::Path};
+use std::{
+    fs,
+    io::{self, Cursor, Read},
+    path::Path,
+};
 
 const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SIDE: u32 = 4096;
@@ -7,13 +11,21 @@ const MAX_PIXELS: u64 = 12_000_000;
 
 fn format(path: &Path) -> Option<image::ImageFormat> {
     let extension = path.extension()?.to_str()?;
-    if extension.eq_ignore_ascii_case("png") { Some(image::ImageFormat::Png) }
-    else if extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg") { Some(image::ImageFormat::Jpeg) }
-    else if extension.eq_ignore_ascii_case("bmp") { Some(image::ImageFormat::Bmp) }
-    else if extension.eq_ignore_ascii_case("gif") { Some(image::ImageFormat::Gif) }
-    else if extension.eq_ignore_ascii_case("tif") || extension.eq_ignore_ascii_case("tiff") { Some(image::ImageFormat::Tiff) }
-    else if extension.eq_ignore_ascii_case("webp") { Some(image::ImageFormat::WebP) }
-    else { None }
+    if extension.eq_ignore_ascii_case("png") {
+        Some(image::ImageFormat::Png)
+    } else if extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg") {
+        Some(image::ImageFormat::Jpeg)
+    } else if extension.eq_ignore_ascii_case("bmp") {
+        Some(image::ImageFormat::Bmp)
+    } else if extension.eq_ignore_ascii_case("gif") {
+        Some(image::ImageFormat::Gif)
+    } else if extension.eq_ignore_ascii_case("tif") || extension.eq_ignore_ascii_case("tiff") {
+        Some(image::ImageFormat::Tiff)
+    } else if extension.eq_ignore_ascii_case("webp") {
+        Some(image::ImageFormat::WebP)
+    } else {
+        None
+    }
 }
 
 pub(super) fn accepts(path: &Path) -> bool {
@@ -25,11 +37,25 @@ pub(super) fn raster(path: &Path) -> Result<image::RgbaImage, String> {
 }
 
 fn read(path: &Path) -> io::Result<image::RgbaImage> {
-    let format = format(path).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Select a supported raster image"))?;
-    if !fs::symlink_metadata(path)?.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select a regular image file")); }
+    let format = format(path).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Select a supported raster image",
+        )
+    })?;
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Select a regular image file",
+        ));
+    }
     let mut bytes = Vec::new();
-    fs::File::open(path)?.take(MAX_INPUT_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_INPUT_BYTES { return Err(io::Error::other("Image preview exceeds 32 MiB")); }
+    fs::File::open(path)?
+        .take(MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(io::Error::other("Image preview exceeds 32 MiB"));
+    }
     decode(&bytes, format).map_err(io::Error::other)
 }
 
@@ -37,8 +63,12 @@ fn decode(bytes: &[u8], format: image::ImageFormat) -> Result<image::RgbaImage, 
     use image::ImageReader;
     let open = || ImageReader::with_format(Cursor::new(bytes), format);
     let (width, height) = open().into_dimensions().map_err(|e| e.to_string())?;
-    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE ||
-        u64::from(width) * u64::from(height) > MAX_PIXELS {
+    if width == 0
+        || height == 0
+        || width > MAX_SIDE
+        || height > MAX_SIDE
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
         return Err("Image dimensions exceed preview limits".into());
     }
     let mut limits = image::Limits::default();
@@ -47,7 +77,10 @@ fn decode(bytes: &[u8], format: image::ImageFormat) -> Result<image::RgbaImage, 
     limits.max_alloc = Some(128 * 1024 * 1024);
     let mut reader = open();
     reader.limits(limits);
-    reader.decode().map(|img| img.to_rgba8()).map_err(|e| e.to_string())
+    reader
+        .decode()
+        .map(|img| img.to_rgba8())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -65,16 +98,29 @@ mod tests {
             image::ImageFormat::WebP,
         ] {
             let mut stream = Cursor::new(Vec::new());
-            image::DynamicImage::ImageRgba8(original.clone()).write_to(&mut stream, format).unwrap();
+            image::DynamicImage::ImageRgba8(original.clone())
+                .write_to(&mut stream, format)
+                .unwrap();
             let decoded = decode(stream.get_ref(), format).unwrap();
-            assert_eq!(decoded.dimensions(), original.dimensions(), "format {format:?}");
-            if format != image::ImageFormat::Jpeg { assert_eq!(decoded, original, "format {format:?}"); }
+            assert_eq!(
+                decoded.dimensions(),
+                original.dimensions(),
+                "format {format:?}"
+            );
+            if format != image::ImageFormat::Jpeg {
+                assert_eq!(decoded, original, "format {format:?}");
+            }
         }
         assert!(decode(b"not an image", image::ImageFormat::Png).is_err());
         let too_wide = image::RgbaImage::new(MAX_SIDE + 1, 1);
         let mut stream = Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(too_wide).write_to(&mut stream, image::ImageFormat::Png).unwrap();
-        assert_eq!(decode(stream.get_ref(), image::ImageFormat::Png).unwrap_err(), "Image dimensions exceed preview limits");
+        image::DynamicImage::ImageRgba8(too_wide)
+            .write_to(&mut stream, image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(
+            decode(stream.get_ref(), image::ImageFormat::Png).unwrap_err(),
+            "Image dimensions exceed preview limits"
+        );
     }
 
     #[test]

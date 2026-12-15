@@ -1,27 +1,42 @@
 //! Read-only text preview. Deliberately limited until file workers are integrated.
-use std::{fs, io::{self, Read}, path::Path};
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+};
 
 const MAX_PREVIEW_BYTES: u64 = 256 * 1024;
 
 pub(super) fn accepts(path: &Path) -> bool {
-    path.extension().and_then(|s| s.to_str())
+    path.extension()
+        .and_then(|s| s.to_str())
         .is_some_and(|s| s.eq_ignore_ascii_case("txt") || s.eq_ignore_ascii_case("md"))
 }
 
 pub(super) fn read(path: &Path) -> io::Result<String> {
     if !accepts(path) || !fs::symlink_metadata(path)?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select a regular TXT or Markdown file"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Select a regular TXT or Markdown file",
+        ));
     }
     let file = fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.take(MAX_PREVIEW_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_PREVIEW_BYTES {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Text preview supports files up to 256 KiB in this build"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Text preview supports files up to 256 KiB in this build",
+        ));
     }
     if bytes.contains(&0) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Text preview does not support this encoding"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Text preview does not support this encoding",
+        ));
     }
-    String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Text preview requires UTF-8"))
+    String::from_utf8(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Text preview requires UTF-8"))
 }
 
 #[cfg(test)]
@@ -29,11 +44,19 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     struct Scratch(PathBuf);
-    impl Drop for Scratch { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
     #[test]
     fn uses_selected_file_and_never_rewrites_source() {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let folder = Scratch(std::env::temp_dir().join(format!("cai-text-{}-{t}", std::process::id())));
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let folder =
+            Scratch(std::env::temp_dir().join(format!("cai-text-{}-{t}", std::process::id())));
         fs::create_dir(&folder.0).unwrap();
         let a = folder.0.join("A.TXT");
         let b = folder.0.join("B.md");
