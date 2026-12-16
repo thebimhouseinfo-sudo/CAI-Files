@@ -150,7 +150,6 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
         for entity in doc.entities_in_block(&block_name) {
             if let EntityType::Viewport(vp) = entity {
                 if vp.id > 1
-                    && vp.status != 0
                     && !vp.common.invisible
                     && vp.width > 0.0
                     && vp.height > 0.0
