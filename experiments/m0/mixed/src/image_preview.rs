@@ -6,8 +6,9 @@ use std::{
 };
 
 const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_SIDE: u32 = 4096;
-const MAX_PIXELS: u64 = 12_000_000;
+const MAX_SIDE: u32 = 16384;
+const MAX_PIXELS: u64 = 64_000_000;
+const MAX_TEXTURE_SIDE: u32 = 4096;
 
 fn format(path: &Path) -> Option<image::ImageFormat> {
     let extension = path.extension()?.to_str()?;
@@ -23,6 +24,10 @@ fn format(path: &Path) -> Option<image::ImageFormat> {
         Some(image::ImageFormat::Tiff)
     } else if extension.eq_ignore_ascii_case("webp") {
         Some(image::ImageFormat::WebP)
+    } else if extension.eq_ignore_ascii_case("ico") {
+        Some(image::ImageFormat::Ico)
+    } else if extension.eq_ignore_ascii_case("tga") {
+        Some(image::ImageFormat::Tga)
     } else {
         None
     }
@@ -61,7 +66,12 @@ fn read(path: &Path) -> io::Result<image::RgbaImage> {
 
 fn decode(bytes: &[u8], format: image::ImageFormat) -> Result<image::RgbaImage, String> {
     use image::ImageReader;
-    let open = || ImageReader::with_format(Cursor::new(bytes), format);
+    let guessed = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.format())
+        .unwrap_or(format);
+    let open = || ImageReader::with_format(Cursor::new(bytes), guessed);
     let (width, height) = open().into_dimensions().map_err(|e| e.to_string())?;
     if width == 0
         || height == 0
@@ -74,13 +84,19 @@ fn decode(bytes: &[u8], format: image::ImageFormat) -> Result<image::RgbaImage, 
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_alloc = Some(256 * 1024 * 1024);
     let mut reader = open();
     reader.limits(limits);
-    reader
-        .decode()
-        .map(|img| img.to_rgba8())
-        .map_err(|e| e.to_string())
+    let dyn_img = reader.decode().map_err(|e| e.to_string())?;
+    let mut rgba = dyn_img.to_rgba8();
+    if width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE {
+        let scale = (MAX_TEXTURE_SIDE as f32 / width as f32)
+            .min(MAX_TEXTURE_SIDE as f32 / height as f32);
+        let nw = ((width as f32 * scale).round() as u32).max(1);
+        let nh = ((height as f32 * scale).round() as u32).max(1);
+        rgba = image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Triangle);
+    }
+    Ok(rgba)
 }
 
 #[cfg(test)]

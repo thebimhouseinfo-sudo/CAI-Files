@@ -26,6 +26,7 @@ pub(super) struct Sheet {
     pub rows: Vec<Vec<String>>,
     pub columns: usize,
     pub clipped: bool,
+    pub merged: Vec<(usize, usize, usize, usize)>,
 }
 
 impl Sheet {
@@ -34,6 +35,13 @@ impl Sheet {
             .get(row)
             .and_then(|cells| cells.get(column))
             .map_or("", String::as_str)
+    }
+
+    pub fn merge_at(&self, row: usize, col: usize) -> Option<(usize, usize, usize, usize)> {
+        self.merged
+            .iter()
+            .copied()
+            .find(|&(r0, c0, r1, c1)| row >= r0 && row <= r1 && col >= c0 && col <= c1)
     }
 }
 
@@ -86,11 +94,20 @@ fn parse_auto(path: &Path) -> PreviewResult<Workbook> {
     let mut cells_read = 0;
     for (sheet_index, name) in names.into_iter().take(MAX_SHEETS).enumerate() {
         let range = book.worksheet_range(&name)?;
+        let merged = match &mut book {
+            calamine::Sheets::Xlsx(x) => x.merge_cells_by_sheet_name(&name).unwrap_or_default(),
+            calamine::Sheets::Xls(x) => x.merge_cells_by_sheet_name(&name).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+        .into_iter()
+        .map(|d| (d.start.0 as usize, d.start.1 as usize, d.end.0 as usize, d.end.1 as usize))
+        .collect();
         let mut sheet = Sheet {
             name,
             rows: Vec::new(),
             columns: 0,
             clipped: false,
+            merged,
         };
         for (row_idx, row_data) in range.rows().enumerate() {
             if row_idx >= MAX_ROWS {
@@ -154,12 +171,19 @@ fn parse(bytes: &[u8]) -> PreviewResult<Workbook> {
     };
     let mut cells_read = 0;
     for (sheet_index, name) in names.into_iter().take(MAX_SHEETS).enumerate() {
+        let merged = book
+            .merge_cells_by_sheet_name(&name)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| (d.start.0 as usize, d.start.1 as usize, d.end.0 as usize, d.end.1 as usize))
+            .collect();
         let mut cells = book.worksheet_cells_reader(&name)?;
         let mut sheet = Sheet {
             name,
             rows: Vec::new(),
             columns: 0,
             clipped: false,
+            merged,
         };
         while let Some(cell) = cells.next_cell()? {
             if cells_read == MAX_CELLS {

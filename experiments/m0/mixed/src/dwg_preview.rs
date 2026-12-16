@@ -15,7 +15,7 @@ pub(super) struct CadSpace {
     pub is_model: bool,
     pub segments: Vec<([f32; 2], [f32; 2], Color32, f32)>,
     pub wipeouts: Vec<Vec<[f32; 2]>>,
-    pub texts: Vec<([f32; 2], f32, f32, String, Color32)>,
+    pub texts: Vec<([f32; 2], f32, f32, f32, String, Color32)>,
     pub min: [f32; 2],
     pub max: [f32; 2],
 }
@@ -56,6 +56,7 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
 
     let model = extract_space(&doc, "*Model_Space", "Model".to_owned(), true, &mut total_entities);
     let model_segments = model.segments.clone();
+    let model_texts = model.texts.clone();
     let model_min = model.min;
     let model_max = model.max;
     spaces.push(model);
@@ -88,34 +89,62 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
     layouts.sort_by(|a, b| a.1.cmp(&b.1));
     for (block_name, label) in layouts {
         let mut space = extract_space(&doc, &block_name, label, false, &mut total_entities);
-        // Project Model_Space into any Paper Space viewports so sheets show actual drawing content.
+        // Project Model_Space into any Paper Space viewports using the viewport's camera.
         for entity in doc.entities_in_block(&block_name) {
             if let EntityType::Viewport(vp) = entity {
                 if vp.id > 1 && vp.width > 0.0 && vp.height > 0.0 && !model_segments.is_empty() {
-                    let mw = (model_max[0] - model_min[0]).max(1e-3) as f64;
-                    let mh = (model_max[1] - model_min[1]).max(1e-3) as f64;
-                    let mcx = (model_min[0] + model_max[0]) as f64 * 0.5;
-                    let mcy = (model_min[1] + model_max[1]) as f64 * 0.5;
-                    let scale = ((vp.width * 0.9) / mw).min((vp.height * 0.9) / mh);
-                    let half_w = vp.width * 0.5;
-                    let half_h = vp.height * 0.5;
+                    let (mcx, mcy, scale, twist) = if vp.view_height > 0.0 {
+                        (
+                            vp.view_target.x + vp.view_center.x,
+                            vp.view_target.y + vp.view_center.y,
+                            vp.height / vp.view_height,
+                            vp.twist_angle,
+                        )
+                    } else {
+                        let mw = (model_max[0] - model_min[0]).max(1e-3) as f64;
+                        let mh = (model_max[1] - model_min[1]).max(1e-3) as f64;
+                        (
+                            (model_min[0] + model_max[0]) as f64 * 0.5,
+                            (model_min[1] + model_max[1]) as f64 * 0.5,
+                            ((vp.width * 0.9) / mw).min((vp.height * 0.9) / mh),
+                            0.0,
+                        )
+                    };
+                    let (ts, tc) = twist.sin_cos();
+                    let project = |pt: [f32; 2]| -> [f32; 2] {
+                        let dx = f64::from(pt[0]) - mcx;
+                        let dy = f64::from(pt[1]) - mcy;
+                        let rx = dx * tc - dy * ts;
+                        let ry = dx * ts + dy * tc;
+                        [
+                            (vp.center.x + rx * scale) as f32,
+                            (vp.center.y + ry * scale) as f32,
+                        ]
+                    };
+                    let min_x = (vp.center.x - vp.width * 0.5) as f32;
+                    let max_x = (vp.center.x + vp.width * 0.5) as f32;
+                    let min_y = (vp.center.y - vp.height * 0.5) as f32;
+                    let max_y = (vp.center.y + vp.height * 0.5) as f32;
                     for &(a, b, color, dash) in &model_segments {
-                        let ax = vp.center.x + (f64::from(a[0]) - mcx) * scale;
-                        let ay = vp.center.y + (f64::from(a[1]) - mcy) * scale;
-                        let bx = vp.center.x + (f64::from(b[0]) - mcx) * scale;
-                        let by = vp.center.y + (f64::from(b[1]) - mcy) * scale;
-                        if (ax - vp.center.x).abs() <= half_w
-                            && (ay - vp.center.y).abs() <= half_h
-                            && (bx - vp.center.x).abs() <= half_w
-                            && (by - vp.center.y).abs() <= half_h
+                        let pa = project(a);
+                        let pb = project(b);
+                        if let Some((ca, cb)) =
+                            clip_segment_rect(pa, pb, min_x, min_y, max_x, max_y)
                         {
-                            push_seg(
-                                &mut space,
-                                [ax as f32, ay as f32],
-                                [bx as f32, by as f32],
-                                color,
-                                dash * scale as f32,
-                            );
+                            push_seg(&mut space, ca, cb, color, dash * scale as f32);
+                        }
+                    }
+                    for (pos, h, wrap_w, rot, text, color) in &model_texts {
+                        let pp = project(*pos);
+                        if pp[0] >= min_x && pp[0] <= max_x && pp[1] >= min_y && pp[1] <= max_y {
+                            space.texts.push((
+                                pp,
+                                *h * scale as f32,
+                                *wrap_w * scale as f32,
+                                *rot + twist as f32,
+                                text.clone(),
+                                *color,
+                            ));
                         }
                     }
                 }
@@ -130,6 +159,53 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
     })
 }
 
+fn clip_segment_rect(
+    a: [f32; 2],
+    b: [f32; 2],
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+) -> Option<([f32; 2], [f32; 2])> {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let mut t0 = 0.0_f32;
+    let mut t1 = 1.0_f32;
+    for (p, q) in [
+        (-dx, a[0] - min_x),
+        (dx, max_x - a[0]),
+        (-dy, a[1] - min_y),
+        (dy, max_y - a[1]),
+    ] {
+        if p.abs() < 1e-12 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                if r > t0 {
+                    t0 = r;
+                }
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                if r < t1 {
+                    t1 = r;
+                }
+            }
+        }
+    }
+    Some((
+        [a[0] + t0 * dx, a[1] + t0 * dy],
+        [a[0] + t1 * dx, a[1] + t1 * dy],
+    ))
+}
+
 fn effective_layer<'a>(entity_layer: &'a str, parent_layer: &'a str) -> &'a str {
     if (entity_layer.is_empty() || entity_layer == "0") && !parent_layer.is_empty() {
         parent_layer
@@ -138,10 +214,14 @@ fn effective_layer<'a>(entity_layer: &'a str, parent_layer: &'a str) -> &'a str 
     }
 }
 
-fn is_layer_hidden(doc: &CadDocument, layer_name: &str) -> bool {
+fn find_layer<'a>(doc: &'a CadDocument, layer_name: &str) -> Option<&'a acadrust::tables::Layer> {
     doc.layers
         .get(layer_name)
-        .is_some_and(|l| l.flags.off || l.flags.frozen)
+        .or_else(|| doc.layers.iter().find(|l| l.name.eq_ignore_ascii_case(layer_name)))
+}
+
+fn is_layer_hidden(doc: &CadDocument, layer_name: &str) -> bool {
+    find_layer(doc, layer_name).is_some_and(|l| l.flags.off || l.flags.frozen)
 }
 
 fn is_entity_hidden(
@@ -236,7 +316,7 @@ fn clean_mtext(raw: &str) -> String {
         }
         if c == '\\' && i + 1 < chars.len() {
             let next = chars[i + 1];
-            if next == 'P' || next == 'p' {
+            if next == 'P' {
                 out.push('\n');
                 i += 2;
                 continue;
@@ -244,6 +324,23 @@ fn clean_mtext(raw: &str) -> String {
             if next == '~' {
                 out.push(' ');
                 i += 2;
+                continue;
+            }
+            if matches!(next, '\\' | '{' | '}') {
+                out.push(next);
+                i += 2;
+                continue;
+            }
+            if next == 'S' || next == 's' {
+                i += 2;
+                while i < chars.len() && chars[i] != ';' {
+                    let ch = chars[i];
+                    out.push(if ch == '^' || ch == '#' { '/' } else { ch });
+                    i += 1;
+                }
+                if i < chars.len() && chars[i] == ';' {
+                    i += 1;
+                }
                 continue;
             }
             if matches!(next, 'f' | 'F' | 'H' | 'W' | 'Q' | 'T' | 'C' | 'A' | 'p') {
@@ -275,6 +372,10 @@ fn clean_mtext(raw: &str) -> String {
                 }
                 'p' | 'P' => {
                     out.push('±');
+                    i += 3;
+                    continue;
+                }
+                'u' | 'U' | 'o' | 'O' => {
                     i += 3;
                     continue;
                 }
@@ -506,10 +607,12 @@ fn collect_entity(
             if !cleaned.is_empty() {
                 let color = resolve_entity_color(doc, &t.common, parent_layer);
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
+                let rot = (xf.rot + t.rotation) as f32;
                 space.texts.push((
                     pos,
                     (t.height * xf.sy.abs()).max(1.0) as f32,
                     0.0,
+                    rot,
                     cleaned,
                     color,
                 ));
@@ -521,10 +624,12 @@ fn collect_entity(
                 let color = resolve_entity_color(doc, &t.common, parent_layer);
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
                 let wrap_w = (t.rectangle_width * xf.sx.abs()).max(0.0) as f32;
+                let rot = (xf.rot + t.rotation) as f32;
                 space.texts.push((
                     pos,
                     (t.height * xf.sy.abs()).max(1.0) as f32,
                     wrap_w,
+                    rot,
                     cleaned,
                     color,
                 ));
@@ -538,10 +643,12 @@ fn collect_entity(
             if !cleaned.is_empty() {
                 let color = resolve_entity_color(doc, &attr.common, parent_layer);
                 let pos = xf.apply(attr.insertion_point.x, attr.insertion_point.y);
+                let rot = (xf.rot + attr.rotation) as f32;
                 space.texts.push((
                     pos,
                     (attr.height * xf.sy.abs()).max(1.0) as f32,
                     0.0,
+                    rot,
                     cleaned,
                     color,
                 ));
@@ -555,10 +662,12 @@ fn collect_entity(
             if !cleaned.is_empty() {
                 let color = resolve_entity_color(doc, &attdef.common, parent_layer);
                 let pos = xf.apply(attdef.insertion_point.x, attdef.insertion_point.y);
+                let rot = (xf.rot + attdef.rotation) as f32;
                 space.texts.push((
                     pos,
                     (attdef.height * xf.sy.abs()).max(1.0) as f32,
                     0.0,
+                    rot,
                     cleaned,
                     color,
                 ));
@@ -660,10 +769,12 @@ fn collect_entity(
                 if !cleaned.is_empty() {
                     let color = resolve_entity_color(doc, &attr.common, ins_layer);
                     let pos = xf.apply(attr.insertion_point.x, attr.insertion_point.y);
+                    let rot = (xf.rot + attr.rotation) as f32;
                     space.texts.push((
                         pos,
                         (attr.height * xf.sy.abs()).max(1.0) as f32,
                         0.0,
+                        rot,
                         cleaned,
                         color,
                     ));

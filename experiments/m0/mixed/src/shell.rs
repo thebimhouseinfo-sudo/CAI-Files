@@ -278,14 +278,28 @@ fn icon_button(
                 line(at(-3.5, -1.5), at(0.5, -1.5));
             }
             Glyph::RotateLeft => {
-                paint.circle_stroke(c, 5.0, s);
-                line(at(-5.0, -1.0), at(-2.5, -4.5));
-                line(at(-5.0, -1.0), at(-1.5, 1.0));
+                let r = 5.2_f32;
+                let pts: Vec<egui::Pos2> = (0..=12)
+                    .map(|i| {
+                        let a = -std::f32::consts::FRAC_PI_2 - (i as f32 / 12.0) * 4.7;
+                        egui::pos2(c.x + r * a.cos(), c.y + r * a.sin())
+                    })
+                    .collect();
+                paint.add(egui::Shape::line(pts, s));
+                line(at(-5.2, 0.0), at(-2.5, -2.5));
+                line(at(-5.2, 0.0), at(-7.5, -2.5));
             }
             Glyph::RotateRight => {
-                paint.circle_stroke(c, 5.0, s);
-                line(at(5.0, -1.0), at(2.5, -4.5));
-                line(at(5.0, -1.0), at(1.5, 1.0));
+                let r = 5.2_f32;
+                let pts: Vec<egui::Pos2> = (0..=12)
+                    .map(|i| {
+                        let a = -std::f32::consts::FRAC_PI_2 + (i as f32 / 12.0) * 4.7;
+                        egui::pos2(c.x + r * a.cos(), c.y + r * a.sin())
+                    })
+                    .collect();
+                paint.add(egui::Shape::line(pts, s));
+                line(at(5.2, 0.0), at(2.5, -2.5));
+                line(at(5.2, 0.0), at(7.5, -2.5));
             }
             Glyph::FitWidth => {
                 line(at(-6.0, 0.0), at(6.0, 0.0));
@@ -589,7 +603,7 @@ enum DocumentBody {
     Docx(DocxSession),
     Ifc(super::IfcView),
     Audio(super::audio_preview::AudioSession),
-    Video(PathBuf),
+    Video(super::audio_preview::VideoSession),
     Cad(CadSession),
 }
 
@@ -1975,7 +1989,10 @@ impl Shell {
     ) -> (egui::Response, bool, bool) {
         let modifiers = ui.input(|x| x.modifiers);
         let row = ui
-            .selectable_label(active || self.selected_files.contains(path), name)
+            .add(
+                egui::Button::selectable(active || self.selected_files.contains(path), name)
+                    .sense(egui::Sense::click_and_drag()),
+            )
             .on_hover_text(path.display().to_string());
         if cfg!(windows) {
             let sources = if self.selected_files.contains(path) {
@@ -2585,8 +2602,8 @@ impl Shell {
                                                 Some(CellRange::new((row, 0), (row, last_column)));
                                             interacted = true;
                                         }
-                                        for (&column, &column_width) in
-                                            visible_columns.iter().zip(&column_widths)
+                                        for (vis_col_idx, (&column, &column_width)) in
+                                            visible_columns.iter().zip(&column_widths).enumerate()
                                         {
                                             let value = sheet.cell(row, column);
                                             let selected = view
@@ -2596,35 +2613,70 @@ impl Shell {
                                                 egui::vec2(column_width, row_height),
                                                 egui::Sense::click_and_drag(),
                                             );
-                                            let cell_fill = if selected {
-                                                p.selected
-                                            } else if response.hovered() {
-                                                p.hover
-                                            } else if row_even {
-                                                p.panel
-                                            } else {
-                                                p.workspace
-                                            };
-                                            ui.painter().rect_filled(cell_rect, 0.0, cell_fill);
-                                            ui.painter().rect_stroke(
-                                                cell_rect,
-                                                0.0,
-                                                if selected {
-                                                    egui::Stroke::new(1.0, p.accent)
+                                            let merge = sheet.merge_at(row, column);
+                                            let is_merge_slave = merge.is_some_and(|(r0, c0, _, _)| {
+                                                row != r0 || column != c0
+                                            });
+                                            let draw_rect = if let Some((r0, c0, r1, c1)) = merge {
+                                                if row == r0 && column == c0 {
+                                                    let mw: f32 = visible_columns[vis_col_idx..]
+                                                        .iter()
+                                                        .zip(&column_widths[vis_col_idx..])
+                                                        .take_while(|&(&c, _)| c <= c1)
+                                                        .map(|(_, &w)| w)
+                                                        .sum();
+                                                    let mr = visible_rows[display_row..]
+                                                        .iter()
+                                                        .take_while(|&&r| r <= r1)
+                                                        .count()
+                                                        .max(1) as f32
+                                                        * row_height;
+                                                    egui::Rect::from_min_size(
+                                                        cell_rect.min,
+                                                        egui::vec2(mw.max(column_width), mr),
+                                                    )
                                                 } else {
-                                                    grid_line
-                                                },
-                                                egui::StrokeKind::Inside,
-                                            );
-                                            if !value.is_empty() {
+                                                    cell_rect
+                                                }
+                                            } else {
+                                                cell_rect
+                                            };
+                                            if !is_merge_slave {
+                                                let cell_fill = if selected {
+                                                    p.selected
+                                                } else if response.hovered() {
+                                                    p.hover
+                                                } else if row_even {
+                                                    p.panel
+                                                } else {
+                                                    p.workspace
+                                                };
+                                                ui.painter().rect_filled(draw_rect, 0.0, cell_fill);
+                                                ui.painter().rect_stroke(
+                                                    draw_rect,
+                                                    0.0,
+                                                    if selected {
+                                                        egui::Stroke::new(1.0, p.accent)
+                                                    } else {
+                                                        grid_line
+                                                    },
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                            }
+                                            if !is_merge_slave && !value.is_empty() {
                                                 let text_rect =
-                                                    cell_rect.shrink2(egui::vec2(6.0, 2.0));
+                                                    draw_rect.shrink2(egui::vec2(6.0, 2.0));
                                                 let numeric = value.trim().parse::<f64>().is_ok();
-                                                let (pos, align) = if numeric {
+                                                let (pos, align) = if merge.is_some() && !numeric {
+                                                    (
+                                                        draw_rect.center(),
+                                                        egui::Align2::CENTER_CENTER,
+                                                    )
+                                                } else if numeric {
                                                     (
                                                         egui::pos2(
                                                             text_rect.right(),
-                                                            cell_rect.center().y,
+                                                            draw_rect.center().y,
                                                         ),
                                                         egui::Align2::RIGHT_CENTER,
                                                     )
@@ -3185,30 +3237,21 @@ impl Shell {
                 ));
             }
         }
-        for (pos, h, wrap_w, text, color) in &space.texts {
-            let px_h = (*h * scale).clamp(6.0, 36.0);
-            if px_h < 7.0 {
-                continue;
-            }
+        for (pos, h, wrap_w, rot, text, color) in &space.texts {
+            let px_h = (*h * fit_scale).clamp(9.5, 18.0);
             let sp = to_screen(*pos);
-            if !rect.expand(160.0).contains(sp) {
+            if !rect.expand(220.0).contains(sp) {
                 continue;
             }
             let c = map_color(*color);
-            if *wrap_w > 0.0 {
-                let wrap_px = (*wrap_w * scale).max(24.0);
-                let galley =
-                    painter.layout(text.clone(), egui::FontId::proportional(px_h), c, wrap_px);
-                painter.galley(sp, galley, c);
+            let font = egui::FontId::proportional(px_h);
+            let galley = if *wrap_w > 0.0 {
+                let wrap_px = (*wrap_w * scale).max(60.0);
+                painter.layout(text.clone(), font, c, wrap_px)
             } else {
-                painter.text(
-                    sp,
-                    egui::Align2::LEFT_BOTTOM,
-                    text,
-                    egui::FontId::proportional(px_h),
-                    c,
-                );
-            }
+                painter.layout_no_wrap(text.clone(), font, c)
+            };
+            painter.add(egui::epaint::TextShape::new(sp, galley, c).with_angle(-*rot));
         }
 
         egui::Frame::new()
@@ -3245,79 +3288,140 @@ impl Shell {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         let mut interacted = false;
-        let frame_resp = egui::Frame::new()
-            .inner_margin(egui::Margin::same(16))
-            .show(ui, |ui| {
-                ui.strong(format!(
-                    "AUDIO PLAYLIST ({} tracks — drag audio files here to queue)",
-                    session.tracks.len()
-                ));
-                ui.add_space(6.0);
-                if let Some(current_path) = session.tracks.get(state.current).cloned() {
-                    let name = current_path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| current_path.display().to_string());
-                    ui.label(
-                        RichText::new(format!("Now: {name}"))
-                            .size(15.0)
-                            .color(p.accent),
-                    );
-                    if let Some(err) = &state.error {
+        let (drop_resp, _) = ui.dnd_drop_zone::<Vec<PathBuf>, _>(
+            egui::Frame::new().inner_margin(egui::Margin::same(16)),
+            |ui| {
+                let track_name = session
+                    .tracks
+                    .get(state.current)
+                    .and_then(|pt| pt.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "No track selected".into());
+
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::same(14))
+                    .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("Cannot decode natively: {err}"))
-                                    .color(Color32::from_rgb(220, 110, 110)),
+                            let (badge_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(44.0, 44.0),
+                                egui::Sense::hover(),
                             );
-                            if ui.button("Open in System Player").clicked() {
-                                let _ = folder_tree::open_associated(&current_path);
+                            ui.painter().rect_filled(badge_rect, 8.0, p.accent);
+                            ui.painter().text(
+                                badge_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "♪",
+                                egui::FontId::proportional(22.0),
+                                Color32::WHITE,
+                            );
+                            ui.add_space(8.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(&track_name)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(p.primary),
+                                );
+                                let status_text = if state.error.is_some() {
+                                    "Playback error"
+                                } else if state.playing {
+                                    "Playing"
+                                } else {
+                                    "Paused"
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Track {} of {}  •  {status_text}",
+                                        state.current + 1,
+                                        session.tracks.len()
+                                    ))
+                                    .size(12.0)
+                                    .color(p.muted),
+                                );
+                            });
+                        });
+                        if let Some(err) = &state.error {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("Cannot decode: {err}"))
+                                        .color(Color32::from_rgb(220, 110, 110)),
+                                );
+                                if let Some(current_path) = session.tracks.get(state.current) {
+                                    if ui.button("Open in System Player").clicked() {
+                                        let _ = folder_tree::open_associated(current_path);
+                                        interacted = true;
+                                    }
+                                }
+                            });
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(state.current > 0, egui::Button::new("Prev"))
+                                .clicked()
+                            {
+                                session.play_index(state.current.saturating_sub(1));
                                 interacted = true;
                             }
-                        });
-                    }
-                }
-                ui.add_space(8.0);
-                ui.scope(|ui| {
-                    let v = &mut ui.style_mut().visuals;
-                    v.widgets.inactive.bg_fill = Color32::from_rgb(55, 60, 68);
-                    v.widgets.inactive.bg_stroke =
-                        egui::Stroke::new(1.0, Color32::from_rgb(90, 98, 110));
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(state.current > 0, egui::Button::new("|< Prev"))
-                            .clicked()
-                        {
-                            session.play_index(state.current.saturating_sub(1));
-                            interacted = true;
-                        }
-                        let play_label = if state.playing { "|| Pause" } else { "> Play" };
-                        if ui.button(play_label).clicked() {
-                            session.toggle_pause();
-                            interacted = true;
-                        }
-                        if ui
-                            .add_enabled(
-                                state.current + 1 < session.tracks.len(),
-                                egui::Button::new("Next >|"),
+                            let play_label = if state.playing { "Pause" } else { "Play" };
+                            let play_btn = egui::Button::new(
+                                RichText::new(play_label).color(Color32::WHITE).strong(),
                             )
-                            .clicked()
-                        {
-                            session.play_index(state.current + 1);
-                            interacted = true;
-                        }
-                        let mut loop_on = state.loop_playlist;
-                        if ui.checkbox(&mut loop_on, "Loop").changed() {
-                            session.set_loop(loop_on);
-                            interacted = true;
-                        }
-                        let mut vol = state.volume;
-                        if ui
-                            .add(egui::Slider::new(&mut vol, 0.0..=1.5).text("Vol"))
-                            .changed()
-                        {
-                            session.set_volume(vol);
-                            interacted = true;
-                        }
+                            .fill(p.accent);
+                            if ui.add(play_btn).clicked() {
+                                session.toggle_pause();
+                                interacted = true;
+                            }
+                            if ui
+                                .add_enabled(
+                                    state.current + 1 < session.tracks.len(),
+                                    egui::Button::new("Next"),
+                                )
+                                .clicked()
+                            {
+                                session.play_index(state.current + 1);
+                                interacted = true;
+                            }
+                            ui.add_space(8.0);
+                            let mut loop_on = state.loop_playlist;
+                            if ui.toggle_value(&mut loop_on, "Loop").changed() {
+                                session.set_loop(loop_on);
+                                interacted = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let mut vol = state.volume;
+                                    ui.label(
+                                        RichText::new(format!("{:.0}%", vol * 100.0))
+                                            .size(11.5)
+                                            .color(p.muted),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(&mut vol, 0.0..=1.5)
+                                                .show_value(false),
+                                        )
+                                        .changed()
+                                    {
+                                        session.set_volume(vol);
+                                        interacted = true;
+                                    }
+                                    ui.label(RichText::new("Vol").size(12.0).color(p.muted));
+                                },
+                            );
+                        });
+                    });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.strong(format!("Playlist ({})", session.tracks.len()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.weak("Drag audio files here to queue");
                     });
                 });
                 ui.separator();
@@ -3327,18 +3431,16 @@ impl Shell {
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_else(|| track.display().to_string());
-                        let status = if i == state.current && state.playing {
-                            "[Playing] "
-                        } else if i == state.current {
-                            "[Paused] "
+                        let is_curr = i == state.current;
+                        let badge = if is_curr && state.playing {
+                            "▶ "
+                        } else if is_curr {
+                            "❚❚ "
                         } else {
                             ""
                         };
                         if ui
-                            .selectable_label(
-                                i == state.current,
-                                format!("{status}{}. {name}", i + 1),
-                            )
+                            .selectable_label(is_curr, format!("{badge}{}. {name}", i + 1))
                             .clicked()
                         {
                             session.play_index(i);
@@ -3346,8 +3448,19 @@ impl Shell {
                         }
                     }
                 });
-            });
-        if let Some(dropped) = frame_resp.response.dnd_release_payload::<Vec<PathBuf>>() {
+            },
+        );
+        let hovered_external = drop_resp.contains_pointer()
+            && ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+        if drop_resp.dnd_hover_payload::<Vec<PathBuf>>().is_some() || hovered_external {
+            ui.painter().rect_stroke(
+                drop_resp.rect,
+                6.0,
+                egui::Stroke::new(2.0, p.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if let Some(dropped) = drop_resp.dnd_release_payload::<Vec<PathBuf>>() {
             let extra: Vec<PathBuf> = dropped
                 .iter()
                 .filter(|p| super::audio_preview::accepts(p))
@@ -3357,37 +3470,112 @@ impl Shell {
                 session.append_tracks(extra);
                 interacted = true;
             }
+        } else if drop_resp.contains_pointer() {
+            let ext_paths: Vec<PathBuf> = ui.ctx().input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .filter(|p| super::audio_preview::accepts(p))
+                    .collect()
+            });
+            if !ext_paths.is_empty() {
+                session.append_tracks(ext_paths);
+                interacted = true;
+            }
         }
         interacted
     }
     pub(super) fn video_pane(&mut self, ui: &mut egui::Ui, index: usize) -> bool {
-        let Some(DocumentBody::Video(path)) = self
+        let Some(DocumentBody::Video(session)) = self
             .documents
-            .get(&index)
-            .map(|document| &document.body)
-            .and_then(|b| match b {
-                DocumentBody::Video(p) => Some(DocumentBody::Video(p.clone())),
-                _ => None,
-            })
+            .get_mut(&index)
+            .map(|document| &mut document.body)
         else {
             return false;
         };
-        let mut interacted = false;
-        ui.centered_and_justified(|ui| {
-            ui.vertical_centered(|ui| {
-                ui.strong(
-                    path.file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string()),
-                );
-                ui.add_space(6.0);
-                ui.weak("Video playback uses the system media player in Phase 1.");
-                ui.add_space(8.0);
-                if ui.button("Open in System Player").clicked() {
-                    let _ = folder_tree::open_associated(&path);
-                    interacted = true;
+        let p = self.theme.palette();
+        let state = session.snapshot();
+        if state.playing {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+        if let Some(frame) = &state.frame {
+            if state.frame_seq != session.last_seq {
+                session.last_seq = state.frame_seq;
+                let img = (**frame).clone();
+                match &mut session.texture {
+                    Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                    None => {
+                        session.texture = Some(ui.ctx().load_texture(
+                            format!("video-{index}"),
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
                 }
-            });
+            }
+        }
+        let mut interacted = false;
+        let path = session.path.clone();
+        ui.vertical(|ui| {
+            egui::Frame::new()
+                .fill(p.panel)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let play_label = if state.playing { "Pause" } else { "Play" };
+                        if ui.button(play_label).clicked() {
+                            session.toggle_pause();
+                            interacted = true;
+                        }
+                        if ui.button("Restart").clicked() {
+                            session.restart();
+                            interacted = true;
+                        }
+                        ui.label(
+                            RichText::new(format!("{:.1}s", state.position_secs))
+                                .size(12.0)
+                                .color(p.muted),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Open in System Player").clicked() {
+                                let _ = folder_tree::open_associated(&path);
+                                interacted = true;
+                            }
+                        });
+                    });
+                });
+            let avail = ui.available_size().max(egui::vec2(1.0, 1.0));
+            let (rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+            if let Some(tex) = &session.texture {
+                let sz = tex.size_vec2();
+                let s = (rect.width() / sz.x.max(1.0)).min(rect.height() / sz.y.max(1.0));
+                let draw_sz = sz * s;
+                let draw_rect = egui::Rect::from_center_size(rect.center(), draw_sz);
+                ui.painter().image(
+                    tex.id(),
+                    draw_rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else if let Some(err) = &state.error {
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("Cannot decode video: {err}"),
+                    egui::FontId::proportional(14.0),
+                    Color32::from_rgb(220, 120, 120),
+                );
+            } else {
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Loading video...",
+                    egui::FontId::proportional(14.0),
+                    Color32::GRAY,
+                );
+            }
         });
         interacted
     }
@@ -3435,7 +3623,7 @@ impl Shell {
             id,
             Document {
                 path: path.to_owned(),
-                body: DocumentBody::Video(path.to_owned()),
+                body: DocumentBody::Video(super::audio_preview::VideoSession::new(path.to_owned())),
             },
         );
         self.open(active, id, new_tab);
@@ -3542,7 +3730,11 @@ impl Shell {
                         }),
                     );
                     if let Some(pan) = self.raster_pan.get_mut(&tab) {
-                        pan.y = 0.0;
+                        pan.y = if self.pdf_continuous(tab) {
+                            if step > 0 { 1.0e6 } else { -1.0e6 }
+                        } else {
+                            0.0
+                        };
                     }
                     return;
                 }
@@ -3553,7 +3745,11 @@ impl Shell {
             if let Some(path) = self.documents.get(&tab).map(|doc| doc.path.clone()) {
                 self.start_raster(ctx, &path, PreviewKind::Pdf, RasterDestination::Page { tab, index });
                 if let Some(pan) = self.raster_pan.get_mut(&tab) {
-                    pan.y = 0.0;
+                    pan.y = if self.pdf_continuous(tab) {
+                        if step > 0 { 1.0e6 } else { -1.0e6 }
+                    } else {
+                        0.0
+                    };
                 }
             }
         }
@@ -5708,7 +5904,7 @@ impl Probe {
                                     ui.label(format!("Tracks   {}", session.tracks.len()));
                                 }
                                 DocumentBody::Video(_) => {
-                                    ui.label("System media player fallback");
+                                    ui.label("Built-in Media Foundation video");
                                 }
                                 DocumentBody::Cad(session) => {
                                     ui.label(format!("Entities   {}", session.drawing.entity_count));
