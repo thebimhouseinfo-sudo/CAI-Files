@@ -950,6 +950,7 @@ struct Scene {
 }
 mod audio_preview;
 mod docx_preview;
+mod dwg_preview;
 mod folder_tree;
 mod ifc_scene;
 mod image_preview;
@@ -1876,6 +1877,11 @@ impl Probe {
                         }
                         _ if self.shell.has_video(index) => {
                             if self.shell.video_pane(ui, index) {
+                                self.shell.activate(&mut self.active, index);
+                            }
+                        }
+                        _ if self.shell.has_cad(index) => {
+                            if self.shell.cad_pane(ui, index) {
                                 self.shell.activate(&mut self.active, index);
                             }
                         }

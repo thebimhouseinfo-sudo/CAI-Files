@@ -398,6 +398,7 @@ enum PreviewKind {
     Xlsx,
     Docx,
     Ifc,
+    Dwg,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum RasterFit {
@@ -415,6 +416,8 @@ impl PreviewKind {
             Some(Self::Docx)
         } else if super::xlsx_preview::accepts(path) {
             Some(Self::Xlsx)
+        } else if super::dwg_preview::accepts(path) {
+            Some(Self::Dwg)
         } else if path
             .extension()
             .and_then(|s| s.to_str())
@@ -441,6 +444,7 @@ impl PreviewKind {
             Self::Ifc => super::ifc_scene::load(path)
                 .map(Decoded::Ifc)
                 .map_err(|err| err.to_string()),
+            Self::Dwg => super::dwg_preview::load(path).map(Decoded::Cad),
         }
     }
     fn label(self) -> &'static str {
@@ -450,6 +454,7 @@ impl PreviewKind {
             Self::Xlsx => "Excel",
             Self::Docx => "Word (DOCX)",
             Self::Ifc => "IFC",
+            Self::Dwg => "CAD (DWG/DXF)",
         }
     }
 }
@@ -458,6 +463,7 @@ enum Decoded {
     Workbook(super::xlsx_preview::Workbook),
     Docx(super::docx_preview::Document),
     Ifc(super::ifc_scene::IfcScene),
+    Cad(super::dwg_preview::CadDrawing),
 }
 struct RenderedRaster {
     image: image::RgbaImage,
@@ -582,6 +588,24 @@ enum DocumentBody {
     Ifc(super::IfcView),
     Audio(super::audio_preview::AudioSession),
     Video(PathBuf),
+    Cad(CadSession),
+}
+
+struct CadSession {
+    drawing: super::dwg_preview::CadDrawing,
+    active_space: usize,
+    views: Vec<(f32, egui::Vec2)>,
+}
+
+impl CadSession {
+    fn new(drawing: super::dwg_preview::CadDrawing) -> Self {
+        let count = drawing.spaces.len().max(1);
+        Self {
+            drawing,
+            active_space: 0,
+            views: vec![(1.0, egui::Vec2::ZERO); count],
+        }
+    }
 }
 
 struct ExcelSession {
@@ -2861,6 +2885,136 @@ impl Shell {
             .get(&index)
             .is_some_and(|doc| matches!(&doc.body, DocumentBody::Video(_)))
     }
+    pub(super) fn has_cad(&self, index: usize) -> bool {
+        self.documents
+            .get(&index)
+            .is_some_and(|doc| matches!(&doc.body, DocumentBody::Cad(_)))
+    }
+    pub(super) fn cad_pane(&mut self, ui: &mut egui::Ui, index: usize) -> bool {
+        let p = self.theme.palette();
+        let Some(DocumentBody::Cad(session)) = self
+            .documents
+            .get_mut(&index)
+            .map(|document| &mut document.body)
+        else {
+            return false;
+        };
+        if session.drawing.spaces.is_empty() {
+            ui.weak("No drawable CAD spaces found.");
+            return false;
+        }
+        let mut interacted = false;
+        let space_idx = session.active_space.min(session.drawing.spaces.len() - 1);
+        session.active_space = space_idx;
+        let space = &session.drawing.spaces[space_idx];
+        let (zoom, pan) = &mut session.views[space_idx];
+
+        let bar_h = 28.0;
+        let canvas_h = (ui.available_height() - bar_h).max(60.0);
+        let available = egui::vec2(ui.available_width().max(1.0), canvas_h);
+        let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
+        let world_w = (space.max[0] - space.min[0]).max(1e-3);
+        let world_h = (space.max[1] - space.min[1]).max(1e-3);
+        let world_cx = (space.min[0] + space.max[0]) * 0.5;
+        let world_cy = (space.min[1] + space.max[1]) * 0.5;
+        let fit_scale = ((rect.width() * 0.92) / world_w).min((rect.height() * 0.92) / world_h);
+
+        if response.hovered() {
+            let (wheel, zoom_delta) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = if (zoom_delta - 1.0).abs() > 1e-4 {
+                zoom_delta
+            } else if wheel.abs() > f32::EPSILON {
+                (wheel * 0.0025).exp()
+            } else {
+                1.0
+            };
+            if (factor - 1.0).abs() > 1e-4 {
+                let next_zoom = (*zoom * factor).clamp(0.05, 200.0);
+                let actual = next_zoom / *zoom;
+                if let Some(anchor) = ui.input(|i| i.pointer.hover_pos()) {
+                    let delta_from_center = anchor - rect.center();
+                    *pan = (*pan - delta_from_center) * actual + delta_from_center;
+                }
+                *zoom = next_zoom;
+                interacted = true;
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Primary)
+            || response.dragged_by(egui::PointerButton::Middle)
+        {
+            *pan += response.drag_motion();
+            interacted = true;
+        }
+        if response.double_clicked() {
+            *zoom = 1.0;
+            *pan = egui::Vec2::ZERO;
+            interacted = true;
+        }
+
+        let scale = fit_scale * *zoom;
+        let center = rect.center() + *pan;
+        let to_screen = |pt: [f32; 2]| -> egui::Pos2 {
+            egui::pos2(
+                center.x + (pt[0] - world_cx) * scale,
+                center.y - (pt[1] - world_cy) * scale,
+            )
+        };
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.rect_filled(rect, 0.0, p.workspace);
+        for &(a, b, color) in &space.segments {
+            let sa = to_screen(a);
+            let sb = to_screen(b);
+            let min_x = sa.x.min(sb.x);
+            let max_x = sa.x.max(sb.x);
+            let min_y = sa.y.min(sb.y);
+            let max_y = sa.y.max(sb.y);
+            if max_x < rect.left()
+                || min_x > rect.right()
+                || max_y < rect.top()
+                || min_y > rect.bottom()
+            {
+                continue;
+            }
+            painter.line_segment([sa, sb], egui::Stroke::new(1.0, color));
+        }
+        for (pos, h, text, color) in &space.texts {
+            let px_h = (*h * scale).clamp(6.0, 36.0);
+            if px_h < 7.0 {
+                continue;
+            }
+            let sp = to_screen(*pos);
+            if !rect.expand(80.0).contains(sp) {
+                continue;
+            }
+            painter.text(
+                sp,
+                egui::Align2::LEFT_BOTTOM,
+                text,
+                egui::FontId::proportional(px_h),
+                *color,
+            );
+        }
+
+        egui::Frame::new()
+            .fill(p.docbar)
+            .inner_margin(egui::Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let mut next = space_idx;
+                    for (i, s) in session.drawing.spaces.iter().enumerate() {
+                        if ui.selectable_label(space_idx == i, &s.name).clicked() {
+                            next = i;
+                            interacted = true;
+                        }
+                    }
+                    session.active_space = next;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.weak(format!("{} segments", space.segments.len()));
+                    });
+                });
+            });
+        interacted
+    }
     pub(super) fn audio_pane(&mut self, ui: &mut egui::Ui, index: usize) -> bool {
         let Some(DocumentBody::Audio(session)) = self
             .documents
@@ -3060,6 +3214,7 @@ impl Shell {
             Some(DocumentBody::Ifc(_)) => "IFC",
             Some(DocumentBody::Audio(_)) => "Audio",
             Some(DocumentBody::Video(_)) => "Video",
+            Some(DocumentBody::Cad(_)) => "CAD (DWG/DXF)",
             None => TYPES.get(index).copied().unwrap_or("Document"),
         }
     }
@@ -3455,6 +3610,12 @@ impl Shell {
                         return;
                     }
                 }
+            }
+            Decoded::Cad(drawing)
+                if job.kind == PreviewKind::Dwg
+                    && matches!(job.destination, RasterDestination::Open { .. }) =>
+            {
+                DocumentBody::Cad(CadSession::new(drawing))
             }
             Decoded::Raster(rendered) => {
                 let page = match rendered.pages {
@@ -4158,6 +4319,55 @@ impl Probe {
                                         }
                                         _ if self.shell.has_workbook(self.active) => {
                                             self.shell.excel_ribbon_controls(ui, self.active);
+                                        }
+                                        _ if self.shell.has_cad(self.active) => {
+                                            if let Some(DocumentBody::Cad(session)) = self
+                                                .shell
+                                                .documents
+                                                .get_mut(&self.active)
+                                                .map(|d| &mut d.body)
+                                            {
+                                                let idx = session
+                                                    .active_space
+                                                    .min(session.views.len().saturating_sub(1));
+                                                ribbon_group(ui, "CAD VIEW", p, |ui| {
+                                                    if ui.button("Fit").clicked() {
+                                                        if let Some(v) = session.views.get_mut(idx) {
+                                                            *v = (1.0, egui::Vec2::ZERO);
+                                                        }
+                                                    }
+                                                    if ui.button("Zoom +").clicked() {
+                                                        if let Some(v) = session.views.get_mut(idx) {
+                                                            v.0 = (v.0 * 1.25).clamp(0.05, 200.0);
+                                                        }
+                                                    }
+                                                    if ui.button("Zoom −").clicked() {
+                                                        if let Some(v) = session.views.get_mut(idx) {
+                                                            v.0 = (v.0 / 1.25).clamp(0.05, 200.0);
+                                                        }
+                                                    }
+                                                });
+                                                ribbon_group(ui, "SPACES", p, |ui| {
+                                                    for (i, s) in
+                                                        session.drawing.spaces.iter().enumerate()
+                                                    {
+                                                        if ui
+                                                            .selectable_label(
+                                                                session.active_space == i,
+                                                                &s.name,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            session.active_space = i;
+                                                        }
+                                                    }
+                                                });
+                                                ribbon_group(ui, "NAVIGATION", p, |ui| {
+                                                    ui.weak(
+                                                        "Wheel: zoom  |  Drag: pan  |  Double-click: fit",
+                                                    );
+                                                });
+                                            }
                                         }
                                         _ if self.shell.has_docx(self.active) => {
                                             ui.label("DOCX text preview • Read only");
@@ -5060,6 +5270,10 @@ impl Probe {
                                 }
                                 DocumentBody::Video(_) => {
                                     ui.label("System media player fallback");
+                                }
+                                DocumentBody::Cad(session) => {
+                                    ui.label(format!("Entities   {}", session.drawing.entity_count));
+                                    ui.label(format!("Spaces   {}", session.drawing.spaces.len()));
                                 }
                             }
                         } else if let Some(label) = LABELS.get(self.active) {
