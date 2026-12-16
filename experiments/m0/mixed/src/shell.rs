@@ -561,7 +561,9 @@ pub(super) struct Comparison {
     pub(super) other: usize,
     pub(super) opacity: u8,
     pub(super) swapped: bool,
+    pub(super) locked: bool,
     offsets: [egui::Vec2; 2],
+    scales: [f32; 2],
 }
 
 impl Comparison {
@@ -570,7 +572,9 @@ impl Comparison {
             other,
             opacity: 50,
             swapped: false,
+            locked: false,
             offsets: [egui::Vec2::ZERO; 2],
+            scales: [1.0, 1.0],
         }
     }
     pub(super) fn layer_order(self) -> [usize; 2] {
@@ -579,10 +583,23 @@ impl Comparison {
     pub(super) fn screen_offset(self, layer: usize, scale: f32) -> egui::Vec2 {
         self.offsets[layer] * scale
     }
+    pub(super) fn layer_scale(self, layer: usize) -> f32 {
+        self.scales[layer]
+    }
     fn shift_top(&mut self, delta: egui::Vec2, scale: f32) {
         if scale.is_finite() && scale > 0.0 {
             let top = self.layer_order()[1];
             self.offsets[top] += delta / scale;
+        }
+    }
+    pub(super) fn zoom_top_at(&mut self, anchor_in_union: egui::Vec2, factor: f32) {
+        let top = self.layer_order()[1];
+        let old_s = self.scales[top];
+        let new_s = (old_s * factor).clamp(0.1, 20.0);
+        if (new_s - old_s).abs() > 1e-6 {
+            let ratio = new_s / old_s;
+            self.offsets[top] = anchor_in_union - (anchor_in_union - self.offsets[top]) * ratio;
+            self.scales[top] = new_s;
         }
     }
     fn rotate_alignment(&mut self, clockwise: bool) {
@@ -4903,6 +4920,9 @@ impl Shell {
     pub(super) fn comparison(&self, primary: usize) -> Option<Comparison> {
         self.comparisons.get(&primary).copied()
     }
+    pub(super) fn set_comparison(&mut self, primary: usize, compare: Comparison) {
+        self.comparisons.insert(primary, compare);
+    }
     pub(super) fn pan_comparison_top(&mut self, primary: usize, delta: egui::Vec2, scale: f32) {
         if let Some(compare) = self.comparisons.get_mut(&primary) {
             compare.shift_top(delta, scale);
@@ -4945,19 +4965,38 @@ impl Shell {
                 self.comparisons.remove(&primary);
             }
         }
+        let mut reset_view = false;
         if let Some(compare) = self.comparisons.get_mut(&primary) {
-            ui.add(
-                egui::Slider::new(&mut compare.opacity, 0..=100)
-                    .suffix("%")
-                    .text("Top opacity"),
-            );
-            if ui.button("Swap layers").clicked() {
+            ui.label("Opacity");
+            ui.add(egui::Slider::new(&mut compare.opacity, 0..=100).suffix("%"));
+            if ui
+                .selectable_label(
+                    compare.locked,
+                    if compare.locked { "Locked" } else { "Unlocked" },
+                )
+                .on_hover_text(
+                    "Unlocked: zoom/pan top layer only. Locked: zoom/pan both layers together.",
+                )
+                .clicked()
+            {
+                compare.locked = !compare.locked;
+            }
+            if ui.button("Swap").on_hover_text("Swap top and bottom layers").clicked() {
                 compare.swapped = !compare.swapped;
             }
-            if ui.button("Reset alignment").clicked() {
+            if ui
+                .button("Reset")
+                .on_hover_text("Reset alignment, zoom, and pan")
+                .clicked()
+            {
                 compare.offsets = [egui::Vec2::ZERO; 2];
+                compare.scales = [1.0, 1.0];
+                reset_view = true;
             }
-            ui.weak("Drag the top layer; bottom stays fixed.");
+        }
+        if reset_view {
+            self.raster_zoom.remove(&primary);
+            self.raster_pan.remove(&primary);
         }
     }
 

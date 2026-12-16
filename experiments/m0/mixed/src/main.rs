@@ -1696,6 +1696,8 @@ impl Probe {
                 let mut scale = fit_scale * zoom;
                 let mut pan = pan;
                 let mut interacted = false;
+                let mut compare = compare;
+                let origin_before = viewport.center() - union * (scale * 0.5) + pan;
                 if response.hovered() {
                     let wheel = ui.input(|input| input.smooth_scroll_delta.y);
                     if wheel.abs() > f32::EPSILON {
@@ -1703,22 +1705,42 @@ impl Probe {
                             .input(|input| input.pointer.hover_pos())
                             .filter(|p| viewport.contains(*p))
                         {
-                            (zoom, pan) = zoom_raster_at_anchor(
-                                zoom,
-                                pan,
-                                union,
-                                viewport,
-                                fit_scale,
-                                anchor,
-                                (wheel * 0.002).exp(),
-                            );
-                            scale = fit_scale * zoom;
+                            let factor = (wheel * 0.002).exp();
+                            if compare.locked {
+                                (zoom, pan) = zoom_raster_at_anchor(
+                                    zoom,
+                                    pan,
+                                    union,
+                                    viewport,
+                                    fit_scale,
+                                    anchor,
+                                    factor,
+                                );
+                                scale = fit_scale * zoom;
+                            } else {
+                                let anchor_in_union = (anchor - origin_before) / scale;
+                                compare.zoom_top_at(anchor_in_union, factor);
+                                self.shell.set_comparison(index, compare);
+                            }
                             interacted = true;
                         }
                     }
                 }
-                if response.dragged_by(egui::PointerButton::Middle) {
-                    pan += response.drag_motion();
+                if compare.locked {
+                    if response.dragged_by(egui::PointerButton::Middle)
+                        || response.dragged_by(egui::PointerButton::Primary)
+                    {
+                        pan += response.drag_motion();
+                        interacted = true;
+                    }
+                } else if response.dragged_by(egui::PointerButton::Primary)
+                    || response.dragged_by(egui::PointerButton::Middle)
+                {
+                    self.shell
+                        .pan_comparison_top(index, response.drag_motion(), scale);
+                    if let Some(updated) = self.shell.comparison(index) {
+                        compare = updated;
+                    }
                     interacted = true;
                 }
                 self.shell.set_raster_view(index, zoom, pan);
@@ -1732,21 +1754,14 @@ impl Probe {
                 );
                 self.shell
                     .ensure_pdf_resolution(ui.ctx(), index, required_width);
-                let mut compare = compare;
-                if response.dragged_by(egui::PointerButton::Primary) {
-                    self.shell
-                        .pan_comparison_top(index, response.drag_motion(), scale);
-                    if let Some(updated) = self.shell.comparison(index) {
-                        compare = updated;
-                    }
-                }
                 let origin = viewport.center() - union * (scale * 0.5) + pan;
                 let painter = ui.painter().with_clip_rect(viewport);
                 let top_alpha = ((u16::from(compare.opacity) * 255 + 50) / 100) as u8;
                 for (i, layer) in compare.layer_order().into_iter().enumerate() {
+                    let layer_scale = scale * compare.layer_scale(layer);
                     let rect = egui::Rect::from_min_size(
                         origin + compare.screen_offset(layer, scale),
-                        extent[layer] * scale,
+                        extent[layer] * layer_scale,
                     );
                     paint_raster(
                         &painter,
