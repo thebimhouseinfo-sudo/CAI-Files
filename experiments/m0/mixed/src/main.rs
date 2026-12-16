@@ -690,8 +690,8 @@ fn pick_entity(
 
 fn ifc_view_pad_rect(viewport: egui::Rect, north_up: bool) -> egui::Rect {
     egui::Rect::from_min_size(
-        egui::pos2(viewport.right() - 104.0, viewport.top() + 8.0),
-        egui::vec2(96.0, if north_up { 118.0 } else { 96.0 }),
+        egui::pos2(viewport.right() - 108.0, viewport.top() + 10.0),
+        egui::vec2(98.0, if north_up { 122.0 } else { 98.0 }),
     )
 }
 
@@ -706,9 +706,10 @@ fn show_ifc_view_pad(
     let north_up = north_up_available(*pose);
     egui::Area::new(egui::Id::new(("ifc-view-pad", index)))
         .order(egui::Order::Foreground)
-        .fixed_pos(ifc_view_pad_rect(viewport, north_up).min)
+        .pivot(egui::Align2::RIGHT_TOP)
+        .fixed_pos(egui::pos2(viewport.right() - 10.0, viewport.top() + 10.0))
         .show(context, |ui| {
-            ui.set_min_width(90.0);
+            ui.spacing_mut().button_padding = egui::vec2(2.0, 2.0);
             if north_up {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let button = ui.add_sized(
@@ -722,56 +723,60 @@ fn show_ifc_view_pad(
                     }
                 });
             }
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                egui::Grid::new(("ifc-view-pad-grid", index))
-                    .spacing(egui::vec2(2.0, 2.0))
-                    .show(ui, |ui| {
-                        for cell in 0..9 {
-                            if cell == 4 {
-                                let label = view_pad_label(pose.frame);
-                                let near = closest_axis_face(pose.frame.outward);
-                                ui.add_sized(
-                                    [26.0, 26.0],
-                                    egui::Button::new(label)
-                                        .selected(true)
-                                        .sense(egui::Sense::hover()),
-                                )
-                                .on_hover_text(format!(
-                                    "{} · near {}",
-                                    label,
-                                    near.label()
-                                ));
-                            } else if let Some(target) = &targets[cell] {
-                                let label = match cell {
-                                    0 => "↖",
-                                    2 => "↗",
-                                    6 => "↙",
-                                    8 => "↘",
-                                    _ => {
-                                        let face = closest_axis_face(target.frame.outward);
-                                        face.short()
-                                    }
-                                };
-                                let button = ui
-                                    .add_sized(
-                                        [26.0, 26.0],
-                                        egui::Button::new(label)
-                                            .selected(view_snap_active(*pose, target.frame)),
+            egui::Frame::popup(ui.style())
+                .inner_margin(egui::Margin::same(4))
+                .show(ui, |ui| {
+                    egui::Grid::new(("ifc-view-pad-grid", index))
+                        .spacing(egui::vec2(2.0, 2.0))
+                        .show(ui, |ui| {
+                            for cell in 0..9 {
+                                if cell == 4 {
+                                    let label = view_pad_label(pose.frame);
+                                    let near = closest_axis_face(pose.frame.outward);
+                                    ui.add_sized(
+                                        [28.0, 28.0],
+                                        egui::Button::new(egui::RichText::new(label).size(10.5))
+                                            .selected(true)
+                                            .sense(egui::Sense::hover()),
                                     )
-                                    .on_hover_text(&target.tooltip);
-                                if button.clicked() {
-                                    pose.frame = target.frame;
-                                    changed = true;
+                                    .on_hover_text(format!(
+                                        "{} · near {}",
+                                        label,
+                                        near.label()
+                                    ));
+                                } else if let Some(target) = &targets[cell] {
+                                    let label = match cell {
+                                        0 => "↖",
+                                        2 => "↗",
+                                        6 => "↙",
+                                        8 => "↘",
+                                        _ => {
+                                            let face = closest_axis_face(target.frame.outward);
+                                            face.short()
+                                        }
+                                    };
+                                    let button = ui
+                                        .add_sized(
+                                            [28.0, 28.0],
+                                            egui::Button::new(
+                                                egui::RichText::new(label).size(11.0),
+                                            )
+                                            .selected(view_snap_active(*pose, target.frame)),
+                                        )
+                                        .on_hover_text(&target.tooltip);
+                                    if button.clicked() {
+                                        pose.frame = target.frame;
+                                        changed = true;
+                                    }
+                                } else {
+                                    let _ = ui.allocate_space(egui::vec2(28.0, 28.0));
                                 }
-                            } else {
-                                let _ = ui.allocate_space(egui::vec2(26.0, 26.0));
+                                if cell % 3 == 2 {
+                                    ui.end_row();
+                                }
                             }
-                            if cell % 3 == 2 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-            });
+                        });
+                });
         });
     changed
 }
