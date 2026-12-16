@@ -137,7 +137,7 @@ fn icon_button(
             );
         }
         let c = rect.center();
-        let s = egui::Stroke::new(1.4, visuals.fg_stroke.color);
+        let s = egui::Stroke::new(1.25, visuals.fg_stroke.color);
         let at = |x, y| c + egui::vec2(x, y);
         let line = |a, b| paint.line_segment([a, b], s);
         match glyph {
@@ -150,7 +150,7 @@ fn icon_button(
                     .map(|i| {
                         let angle =
                             -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
-                        let r = if i % 2 == 0 { 8.0 } else { 3.7 };
+                        let r = if i % 2 == 0 { 7.5 } else { 3.4 };
                         at(r * angle.cos(), r * angle.sin())
                     })
                     .collect();
@@ -159,63 +159,74 @@ fn icon_button(
             Glyph::Explorer => {
                 paint.add(egui::Shape::closed_line(
                     vec![
-                        at(-8.0, -6.0),
-                        at(-2.0, -6.0),
+                        at(-7.5, -5.5),
+                        at(-2.0, -5.5),
                         at(0.0, -3.0),
-                        at(8.0, -3.0),
-                        at(8.0, 6.0),
-                        at(-8.0, 6.0),
+                        at(7.5, -3.0),
+                        at(7.5, 5.5),
+                        at(-7.5, 5.5),
                     ],
                     s,
                 ));
             }
             Glyph::Drive => {
                 paint.rect_stroke(
-                    egui::Rect::from_center_size(c, egui::vec2(14.0, 10.0)),
-                    1.5,
+                    egui::Rect::from_center_size(c, egui::vec2(14.0, 9.5)),
+                    2.0,
                     s,
                     egui::StrokeKind::Inside,
                 );
-                line(at(-5.0, 2.0), at(5.0, 2.0));
-                paint.circle_filled(at(3.5, -1.0), 1.2, visuals.fg_stroke.color);
+                line(at(-4.5, 2.0), at(4.5, 2.0));
+                paint.circle_filled(at(3.5, -1.2), 1.1, visuals.fg_stroke.color);
             }
             Glyph::Refresh => {
-                paint.circle_stroke(c, 5.5, s);
-                line(at(3.0, -5.0), at(6.5, -2.5));
-                line(at(6.5, -2.5), at(3.5, -0.5));
+                let pts: Vec<egui::Pos2> = (0..=16)
+                    .map(|i| {
+                        let a = -0.35 + (i as f32 / 16.0) * std::f32::consts::PI * 1.65;
+                        at(5.0 * a.cos(), 5.0 * a.sin())
+                    })
+                    .collect();
+                paint.add(egui::Shape::line(pts, s));
+                line(at(4.5, -1.8), at(1.5, -2.8));
+                line(at(4.5, -1.8), at(5.5, -4.8));
             }
             Glyph::CollapseAll => {
-                paint.rect_stroke(
-                    egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)),
-                    1.0,
-                    s,
-                    egui::StrokeKind::Inside,
-                );
-                line(at(-3.5, 0.0), at(3.5, 0.0));
+                line(at(-4.5, -1.5), at(0.0, -5.0));
+                line(at(0.0, -5.0), at(4.5, -1.5));
+                line(at(-4.5, 2.5), at(0.0, -1.0));
+                line(at(0.0, -1.0), at(4.5, 2.5));
+                line(at(-5.0, 5.0), at(5.0, 5.0));
             }
             Glyph::ExpandAll => {
-                paint.rect_stroke(
-                    egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)),
-                    1.0,
-                    s,
-                    egui::StrokeKind::Inside,
-                );
-                line(at(-3.5, 0.0), at(3.5, 0.0));
-                line(at(0.0, -3.5), at(0.0, 3.5));
+                line(at(-5.0, -5.0), at(5.0, -5.0));
+                line(at(-4.5, -2.5), at(0.0, 1.0));
+                line(at(0.0, 1.0), at(4.5, -2.5));
+                line(at(-4.5, 1.5), at(0.0, 5.0));
+                line(at(0.0, 5.0), at(4.5, 1.5));
             }
             Glyph::Pin => {
-                line(at(-4.0, -4.0), at(4.0, -4.0));
-                line(at(-2.5, -4.0), at(-2.5, 1.0));
-                line(at(2.5, -4.0), at(2.5, 1.0));
-                line(at(-4.5, 1.0), at(4.5, 1.0));
-                line(at(0.0, 1.0), at(0.0, 6.0));
+                line(at(-1.5, -5.5), at(5.5, 1.5));
+                line(at(-3.5, -1.5), at(1.5, 3.5));
+                line(at(-1.5, -5.5), at(-3.5, -1.5));
+                line(at(5.5, 1.5), at(1.5, 3.5));
+                line(at(-1.0, 1.0), at(-5.5, 5.5));
             }
             Glyph::Hidden => {
-                line(at(-6.5, 0.0), at(0.0, -4.0));
-                line(at(0.0, -4.0), at(6.5, 0.0));
-                line(at(6.5, 0.0), at(0.0, 4.0));
-                line(at(0.0, 4.0), at(-6.5, 0.0));
-                paint.circle_filled(c, 1.8, visuals.fg_stroke.color);
+                let top: Vec<egui::Pos2> = (0..=8)
+                    .map(|i| {
+                        let t = (i as f32 / 8.0) * 2.0 - 1.0;
+                        at(t * 6.5, -3.5 * (1.0 - t * t))
+                    })
+                    .collect();
+                let bot: Vec<egui::Pos2> = (0..=8)
+                    .map(|i| {
+                        let t = (i as f32 / 8.0) * 2.0 - 1.0;
+                        at(t * 6.5, 3.5 * (1.0 - t * t))
+                    })
+                    .collect();
+                paint.add(egui::Shape::line(top, s));
+                paint.add(egui::Shape::line(bot, s));
+                paint.circle_stroke(c, 1.8, s);
             }
             Glyph::Fit => {
                 line(at(-6.0, -6.0), at(-2.0, -6.0));
@@ -4818,7 +4829,10 @@ impl Probe {
                                     ui.weak(format!("{} selected", view.selected.len()));
                                 }
                             });
-                            egui::ScrollArea::vertical().show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_max_width(ui.available_width());
                                 let mut categories =
                                     std::collections::BTreeMap::<String, Vec<u32>>::new();
                                 for &id in view.parts.keys() {
@@ -4871,9 +4885,12 @@ impl Probe {
                                                         } else {
                                                             format!("#{id}  {name}")
                                                         };
-                                                        let row = ui.selectable_label(
-                                                            view.selected.contains(id),
-                                                            label,
+                                                        let row = ui.add(
+                                                            egui::Button::selectable(
+                                                                view.selected.contains(id),
+                                                                label,
+                                                            )
+                                                            .truncate(),
                                                         );
                                                         if row.clicked() {
                                                             view.select(

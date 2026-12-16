@@ -743,6 +743,7 @@ fn show_ifc_view_pad(
                 let cell_rect =
                     egui::Rect::from_center_size(cell_center, egui::vec2(cell_size, cell_size));
                 let id = ui.id().with(("pad-cell", index, cell));
+                let top_click_id = ui.id().with(("pad-top-click", index));
                 if cell == 4 {
                     let label = view_pad_label(pose.frame);
                     let near = closest_axis_face(pose.frame.outward);
@@ -756,12 +757,21 @@ fn show_ifc_view_pad(
                         egui::FontId::proportional(9.5),
                         visuals.selection.stroke.color,
                     );
-                    if resp.double_clicked() && north_up_available(*pose) {
-                        pose.frame = north_up_frame(pose.frame);
-                        changed = true;
+                    if resp.clicked() && north_up_available(*pose) {
+                        let now = std::time::Instant::now();
+                        let prev = ui
+                            .ctx()
+                            .data_mut(|d| d.get_temp::<std::time::Instant>(top_click_id));
+                        if prev.is_some_and(|t| now.duration_since(t).as_millis() <= 450) {
+                            pose.frame = north_up_frame(pose.frame);
+                            changed = true;
+                            ui.ctx().data_mut(|d| d.remove::<std::time::Instant>(top_click_id));
+                        } else {
+                            ui.ctx().data_mut(|d| d.insert_temp(top_click_id, now));
+                        }
                     }
                     let tip = if north_up_available(*pose) {
-                        format!("{label} · Double-click for North Up")
+                        format!("{label} · Double-click for Project North")
                     } else {
                         format!("{label} · near {}", near.label())
                     };
@@ -800,13 +810,23 @@ fn show_ifc_view_pad(
                             );
                         }
                     }
-                    if resp.double_clicked()
-                        && closest_axis_face(target.frame.outward) == AxisFace::Top
-                    {
-                        pose.frame = north_up_frame(target.frame);
-                        changed = true;
-                    } else if resp.clicked() {
-                        pose.frame = target.frame;
+                    if resp.clicked() {
+                        let is_top = closest_axis_face(target.frame.outward) == AxisFace::Top;
+                        if is_top {
+                            let now = std::time::Instant::now();
+                            let prev = ui
+                                .ctx()
+                                .data_mut(|d| d.get_temp::<std::time::Instant>(top_click_id));
+                            if prev.is_some_and(|t| now.duration_since(t).as_millis() <= 450) {
+                                pose.frame = north_up_frame(target.frame);
+                                ui.ctx().data_mut(|d| d.remove::<std::time::Instant>(top_click_id));
+                            } else {
+                                pose.frame = target.frame;
+                                ui.ctx().data_mut(|d| d.insert_temp(top_click_id, now));
+                            }
+                        } else {
+                            pose.frame = target.frame;
+                        }
                         changed = true;
                     }
                     resp.on_hover_text(&target.tooltip);
