@@ -1901,11 +1901,6 @@ impl Shell {
             }
             if entry.kind == Kind::Folder {
                 let selected = self.selected_folder.as_deref() == Some(path.as_path());
-                let name = RichText::new(entry.name).background_color(if selected {
-                    ui.visuals().selection.bg_fill
-                } else {
-                    Color32::TRANSPARENT
-                });
                 let expand_for_search =
                     matches.is_some_and(|matches| matches.expanded.contains(&path));
                 let id = ui.make_persistent_id((self.tree_epoch, &path));
@@ -1918,14 +1913,20 @@ impl Shell {
                     header.set_open(true);
                 }
                 let mut add_clicked = false;
+                let mut folder_clicked = false;
+                let mut folder_double_clicked = false;
+                let mut label_resp = None;
                 let (toggle, header_response, _) = header
                     .show_header(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            let label = ui.label(name);
+                            let label = ui.selectable_label(selected, entry.name.clone());
+                            folder_clicked |= label.clicked();
+                            folder_double_clicked |= label.double_clicked();
                             if cfg!(windows) {
                                 label.dnd_set_drag_payload(vec![path.clone()]);
                             }
+                            label_resp = Some(label);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let add = ui.menu_button("+", |ui| self.new_actions(ui, &path));
                                 add_clicked |= add.response.clicked();
@@ -1947,8 +1948,21 @@ impl Shell {
                     });
                 let response = header_response.response;
                 self.handle_drop(ui, &response, &path, drop_handled);
-                if (toggle.clicked() || response.clicked()) && !add_clicked {
+                if (toggle.clicked() || folder_clicked || response.clicked()) && !add_clicked {
                     self.selected_folder = Some(path.clone());
+                }
+                if folder_double_clicked && !add_clicked {
+                    if let Some(mut state) =
+                        egui::collapsing_header::CollapsingState::load(ui.ctx(), id)
+                    {
+                        state.toggle(ui);
+                        state.store(ui.ctx());
+                    }
+                }
+                if let Some(label) = label_resp {
+                    label
+                        .on_hover_text(path.display().to_string())
+                        .context_menu(|ui| self.folder_actions(ui, &path, true));
                 }
                 response
                     .on_hover_text(path.display().to_string())
