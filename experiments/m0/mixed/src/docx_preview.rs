@@ -276,9 +276,9 @@ mod tests {
     }
 
     #[test]
-    fn identifies_docx_without_claiming_legacy_doc_support() {
+    fn identifies_docx_and_doc_support() {
         assert!(accepts(Path::new("memo.DOCX")));
-        assert!(!accepts(Path::new("memo.doc")));
+        assert!(accepts(Path::new("memo.doc")));
     }
 
     #[test]
