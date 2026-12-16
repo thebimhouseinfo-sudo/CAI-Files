@@ -14,7 +14,8 @@ pub(super) struct CadSpace {
     pub name: String,
     pub is_model: bool,
     pub segments: Vec<([f32; 2], [f32; 2], Color32)>,
-    pub texts: Vec<([f32; 2], f32, String, Color32)>,
+    pub wipeouts: Vec<Vec<[f32; 2]>>,
+    pub texts: Vec<([f32; 2], f32, f32, String, Color32)>,
     pub min: [f32; 2],
     pub max: [f32; 2],
 }
@@ -250,6 +251,7 @@ fn extract_space(
         name: label,
         is_model,
         segments: Vec::new(),
+        wipeouts: Vec::new(),
         texts: Vec::new(),
         min: [f32::INFINITY, f32::INFINITY],
         max: [f32::NEG_INFINITY, f32::NEG_INFINITY],
@@ -307,7 +309,7 @@ fn collect_entity(
         }
         EntityType::Circle(c) => {
             let color = aci_color(c.common.color);
-            let steps = 28;
+            let steps = 64;
             let mut prev = xf.apply(c.center.x + c.radius, c.center.y);
             for i in 1..=steps {
                 let a = (i as f64 / steps as f64) * TAU;
@@ -322,7 +324,7 @@ fn collect_entity(
             if sweep <= 0.0 {
                 sweep += TAU;
             }
-            let steps = ((sweep / TAU) * 28.0).ceil().clamp(4.0, 32.0) as usize;
+            let steps = ((sweep / TAU) * 64.0).ceil().clamp(12.0, 64.0) as usize;
             let mut prev = xf.apply(
                 arc.center.x + arc.radius * arc.start_angle.cos(),
                 arc.center.y + arc.radius * arc.start_angle.sin(),
@@ -369,6 +371,7 @@ fn collect_entity(
                 space.texts.push((
                     pos,
                     (t.height * xf.sy.abs()).max(1.0) as f32,
+                    0.0,
                     cleaned,
                     color,
                 ));
@@ -379,12 +382,79 @@ fn collect_entity(
             if !cleaned.is_empty() {
                 let color = aci_color(t.common.color);
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
+                let wrap_w = (t.rectangle_width * xf.sx.abs()).max(0.0) as f32;
                 space.texts.push((
                     pos,
                     (t.height * xf.sy.abs()).max(1.0) as f32,
+                    wrap_w,
                     cleaned,
                     color,
                 ));
+            }
+        }
+        EntityType::Hatch(h) => {
+            if h.is_solid || h.pattern.name.eq_ignore_ascii_case("SOLID") {
+                return;
+            }
+            let color = aci_color(h.common.color);
+            for path in &h.paths {
+                for edge in &path.edges {
+                    match edge {
+                        acadrust::entities::BoundaryEdge::Line(l) => {
+                            push_seg(
+                                space,
+                                xf.apply(l.start.x, l.start.y),
+                                xf.apply(l.end.x, l.end.y),
+                                color,
+                            );
+                        }
+                        acadrust::entities::BoundaryEdge::CircularArc(arc) => {
+                            let mut sweep = arc.end_angle - arc.start_angle;
+                            if sweep <= 0.0 {
+                                sweep += TAU;
+                            }
+                            let steps = ((sweep / TAU) * 48.0).ceil().clamp(8.0, 48.0) as usize;
+                            let mut prev = xf.apply(
+                                arc.center.x + arc.radius * arc.start_angle.cos(),
+                                arc.center.y + arc.radius * arc.start_angle.sin(),
+                            );
+                            for i in 1..=steps {
+                                let a = arc.start_angle + sweep * (i as f64 / steps as f64);
+                                let cur = xf.apply(
+                                    arc.center.x + arc.radius * a.cos(),
+                                    arc.center.y + arc.radius * a.sin(),
+                                );
+                                push_seg(space, prev, cur, color);
+                                prev = cur;
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
+        EntityType::Wipeout(w) => {
+            if w.clip_boundary_vertices.len() >= 2 {
+                let sx = if w.size.x.abs() > 1e-6 { w.size.x } else { 1.0 };
+                let sy = if w.size.y.abs() > 1e-6 { w.size.y } else { 1.0 };
+                let pts: Vec<[f32; 2]> = w
+                    .clip_boundary_vertices
+                    .iter()
+                    .map(|v| {
+                        let u = v.x / sx + 0.5;
+                        let vv = 0.5 - v.y / sy;
+                        let wx = w.insertion_point.x + w.u_vector.x * u + w.v_vector.x * vv;
+                        let wy = w.insertion_point.y + w.u_vector.y * u + w.v_vector.y * vv;
+                        xf.apply(wx, wy)
+                    })
+                    .collect();
+                if pts.len() >= 3 {
+                    space.wipeouts.push(pts);
+                } else if pts.len() == 2 {
+                    let a = pts[0];
+                    let b = pts[1];
+                    space.wipeouts.push(vec![a, [b[0], a[1]], b, [a[0], b[1]]]);
+                }
             }
         }
         EntityType::Viewport(vp) => {

@@ -3164,22 +3164,40 @@ impl Shell {
             }
             painter.line_segment([sa, sb], egui::Stroke::new(1.0, map_color(color)));
         }
-        for (pos, h, text, color) in &space.texts {
+        for poly in &space.wipeouts {
+            let pts: Vec<egui::Pos2> = poly.iter().map(|pt| to_screen(*pt)).collect();
+            if pts.len() >= 3 {
+                painter.add(egui::Shape::convex_polygon(
+                    pts,
+                    p.workspace,
+                    egui::Stroke::NONE,
+                ));
+            }
+        }
+        for (pos, h, wrap_w, text, color) in &space.texts {
             let px_h = (*h * scale).clamp(6.0, 36.0);
             if px_h < 7.0 {
                 continue;
             }
             let sp = to_screen(*pos);
-            if !rect.expand(80.0).contains(sp) {
+            if !rect.expand(160.0).contains(sp) {
                 continue;
             }
-            painter.text(
-                sp,
-                egui::Align2::LEFT_BOTTOM,
-                text,
-                egui::FontId::proportional(px_h),
-                map_color(*color),
-            );
+            let c = map_color(*color);
+            if *wrap_w > 0.0 {
+                let wrap_px = (*wrap_w * scale).max(24.0);
+                let galley =
+                    painter.layout(text.clone(), egui::FontId::proportional(px_h), c, wrap_px);
+                painter.galley(sp, galley, c);
+            } else {
+                painter.text(
+                    sp,
+                    egui::Align2::LEFT_BOTTOM,
+                    text,
+                    egui::FontId::proportional(px_h),
+                    c,
+                );
+            }
         }
 
         egui::Frame::new()
