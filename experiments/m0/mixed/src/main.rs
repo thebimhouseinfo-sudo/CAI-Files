@@ -151,18 +151,26 @@ fn orbit_pose(pose: &mut CameraPose, delta: egui::Vec2) {
 }
 
 fn orbit_pose_around_pivot(pose: &mut CameraPose, pivot: CameraVector, delta: egui::Vec2) {
+    let world_up = [0.0, 0.0, 1.0];
     let horizontal = -delta.x * 0.009;
-    let initial_up = pose.frame.up;
-    let outward = rotate_camera_vector(pose.frame.outward, initial_up, horizontal);
-    let right = rotate_camera_vector(pose.frame.right, initial_up, horizontal);
+    let outward = rotate_camera_vector(pose.frame.outward, world_up, horizontal);
+    let right = rotate_camera_vector(pose.frame.right, world_up, horizontal);
+    let mut offset = std::array::from_fn(|axis| pose.target[axis] - pivot[axis]);
+    offset = rotate_camera_vector(offset, world_up, horizontal);
+
     let vertical = -delta.y * 0.009;
-    let outward = rotate_camera_vector(outward, right, vertical);
-    let up = rotate_camera_vector(pose.frame.up, right, vertical);
-    let offset = std::array::from_fn(|axis| pose.target[axis] - pivot[axis]);
-    let offset = rotate_camera_vector(offset, initial_up, horizontal);
-    let offset = rotate_camera_vector(offset, right, vertical);
-    pose.target = vector_add(pivot, offset);
-    pose.frame = camera_frame(outward, up, right);
+    let candidate_outward = rotate_camera_vector(outward, right, vertical);
+    let candidate_up = vector_cross(candidate_outward, right);
+    let (final_outward, final_offset) = if vector_dot(candidate_up, world_up) > 0.02 {
+        (
+            candidate_outward,
+            rotate_camera_vector(offset, right, vertical),
+        )
+    } else {
+        (outward, offset)
+    };
+    pose.target = vector_add(pivot, final_offset);
+    pose.frame = camera_frame(final_outward, world_up, right);
 }
 
 #[derive(Clone, Copy)]
@@ -2081,6 +2089,7 @@ mod camera_tests {
         orbit_pose_around_pivot(&mut pose, pivot, egui::vec2(30.0, 15.0));
         let after = vector_length(std::array::from_fn(|axis| pose.target[axis] - pivot[axis]));
         assert!((before - after).abs() < 1e-4);
+        assert!(pose.frame.right[2].abs() < 1e-5);
     }
 
     #[test]

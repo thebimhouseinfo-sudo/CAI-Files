@@ -58,6 +58,22 @@ fn panel_header(ui: &mut egui::Ui, title: &str, p: super::theme::Palette) -> boo
     close_clicked
 }
 
+fn ribbon_group(
+    ui: &mut egui::Ui,
+    title: &str,
+    p: super::theme::Palette,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            add_contents(ui);
+        });
+        ui.add_space(2.0);
+        ui.label(RichText::new(title).size(9.5).color(p.secondary));
+    });
+    ui.separator();
+}
+
 #[derive(Clone, Copy)]
 enum Glyph {
     Explorer,
@@ -3244,10 +3260,10 @@ impl Probe {
                     );
                     let body = egui::Frame::new()
                         .fill(p.ribbon)
-                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
                         .show(ui, |ui| {
-                            ui.set_min_height(44.0);
-                            ui.horizontal_centered(|ui| {
+                            ui.set_min_height(46.0);
+                            ui.horizontal(|ui| {
                                 if self.shell.view_ribbon {
                                     for (i, (glyph, label)) in [
                                         (Glyph::Single, "Single View"),
@@ -3317,36 +3333,40 @@ impl Probe {
                                         }
                                         _ if self.shell.ifc(self.active).is_some() => {
                                             if let Some(view) = self.shell.ifc_mut(self.active) {
-                                                if ui.button("Fit").clicked() {
-                                                    view.pose.reset();
-                                                }
-                                                ui.separator();
-                                                if ui
-                                                    .add_enabled(
-                                                        !view.selected.is_empty(),
-                                                        egui::Button::new("Hide Selected"),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    view.hide_selected();
-                                                }
-                                                if ui
-                                                    .add_enabled(
-                                                        !view.selected.is_empty(),
-                                                        egui::Button::new("Isolate Selected"),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    view.isolate_selection();
-                                                }
-                                                if ui.button("Show All").clicked() {
-                                                    view.visible.show_all();
-                                                }
+                                                ribbon_group(ui, "CAMERA", p, |ui| {
+                                                    if ui.button("Fit").clicked() {
+                                                        view.pose.reset();
+                                                    }
+                                                });
+                                                ribbon_group(ui, "VISIBILITY", p, |ui| {
+                                                    if ui
+                                                        .add_enabled(
+                                                            !view.selected.is_empty(),
+                                                            egui::Button::new("Hide Selected"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        view.hide_selected();
+                                                    }
+                                                    if ui
+                                                        .add_enabled(
+                                                            !view.selected.is_empty(),
+                                                            egui::Button::new("Isolate Selected"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        view.isolate_selection();
+                                                    }
+                                                    if ui.button("Show All").clicked() {
+                                                        view.visible.show_all();
+                                                    }
+                                                });
                                             }
-                                            ui.separator();
-                                            ui.weak(
-                                                "Shift+left drag: orbit   |   Middle drag: pan   |   Wheel: zoom   |   Drag: select",
-                                            );
+                                            ribbon_group(ui, "NAVIGATION", p, |ui| {
+                                                ui.weak(
+                                                    "Shift+left: orbit  |  Middle: pan  |  Wheel: zoom  |  Drag: select",
+                                                );
+                                            });
                                         }
                                         _ if self.shell.has_workbook(self.active) => {
                                             ui.label("Workbook values • Read only");
@@ -3837,14 +3857,14 @@ impl Probe {
                     }
                     if object_tree {
                         if let Some(view) = self.shell.ifc_mut(self.active) {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if ui.button("Show All").clicked() {
                                     view.visible.show_all();
                                 }
                                 if ui
                                     .add_enabled(
                                         !view.selected.is_empty(),
-                                        egui::Button::new("Hide Selected"),
+                                        egui::Button::new("Hide"),
                                     )
                                     .clicked()
                                 {

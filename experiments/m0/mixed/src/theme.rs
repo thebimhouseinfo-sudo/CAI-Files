@@ -135,8 +135,18 @@ impl Mode {
         v.selection.stroke = Stroke::new(1.0, p.selected_text);
         v.disabled_alpha = 0.55;
         for (w, fill, border, fg) in [
-            (&mut v.widgets.noninteractive, p.panel, p.border, p.primary),
-            (&mut v.widgets.inactive, p.background, p.border, p.primary),
+            (
+                &mut v.widgets.noninteractive,
+                p.panel,
+                p.border,
+                p.primary,
+            ),
+            (
+                &mut v.widgets.inactive,
+                Color32::TRANSPARENT,
+                Color32::TRANSPARENT,
+                p.primary,
+            ),
             (&mut v.widgets.hovered, p.hover, p.border, p.primary),
             (&mut v.widgets.active, p.selected, p.accent, p.selected_text),
             (&mut v.widgets.open, p.selected, p.accent, p.selected_text),
