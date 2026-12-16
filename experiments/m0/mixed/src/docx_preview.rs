@@ -78,6 +78,10 @@ fn extract_document_xml(xml: &[u8]) -> PreviewResult<Document> {
     let mut in_body = false;
     let mut in_paragraph = false;
     let mut in_text = false;
+    let mut in_table_row = false;
+    let mut in_table_cell = false;
+    let mut row_cells: Vec<String> = Vec::new();
+    let mut cell_text = String::new();
     let mut clipped = false;
     let mut text_chars = 0;
 
@@ -86,6 +90,14 @@ fn extract_document_xml(xml: &[u8]) -> PreviewResult<Document> {
         match event {
             Event::Start(element) => match element.local_name().as_ref() {
                 b"body" => in_body = true,
+                b"tr" if in_body => {
+                    in_table_row = true;
+                    row_cells.clear();
+                }
+                b"tc" if in_table_row => {
+                    in_table_cell = true;
+                    cell_text.clear();
+                }
                 b"p" if in_body => {
                     if paragraphs.len() == MAX_PARAGRAPHS {
                         clipped = true;
@@ -113,8 +125,31 @@ fn extract_document_xml(xml: &[u8]) -> PreviewResult<Document> {
             Event::End(element) => match element.local_name().as_ref() {
                 b"t" => in_text = false,
                 b"p" if in_paragraph => {
-                    paragraphs.push(std::mem::take(&mut paragraph));
+                    let text = std::mem::take(&mut paragraph);
+                    if in_table_cell {
+                        if !cell_text.is_empty() && !text.is_empty() {
+                            cell_text.push(' ');
+                        }
+                        cell_text.push_str(text.trim());
+                    } else {
+                        paragraphs.push(text);
+                    }
                     in_paragraph = false;
+                }
+                b"tc" if in_table_cell => {
+                    row_cells.push(std::mem::take(&mut cell_text));
+                    in_table_cell = false;
+                }
+                b"tr" if in_table_row => {
+                    if !row_cells.is_empty() {
+                        if paragraphs.len() < MAX_PARAGRAPHS {
+                            paragraphs.push(row_cells.join("   |   "));
+                        } else {
+                            clipped = true;
+                        }
+                        row_cells.clear();
+                    }
+                    in_table_row = false;
                 }
                 b"body" => break,
                 _ => (),

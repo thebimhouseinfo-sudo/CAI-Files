@@ -84,6 +84,21 @@ enum Glyph {
     Horizontal,
     Home,
     Close,
+    Drive,
+    Refresh,
+    CollapseAll,
+    ExpandAll,
+    Pin,
+    Hidden,
+    Fit,
+    Hide,
+    Isolate,
+    ShowAll,
+    ZoomIn,
+    ZoomOut,
+    RotateLeft,
+    RotateRight,
+    FitWidth,
 }
 
 fn icon_button(
@@ -153,6 +168,120 @@ fn icon_button(
                     ],
                     s,
                 ));
+            }
+            Glyph::Drive => {
+                paint.rect_stroke(
+                    egui::Rect::from_center_size(c, egui::vec2(14.0, 10.0)),
+                    1.5,
+                    s,
+                    egui::StrokeKind::Inside,
+                );
+                line(at(-5.0, 2.0), at(5.0, 2.0));
+                paint.circle_filled(at(3.5, -1.0), 1.2, visuals.fg_stroke.color);
+            }
+            Glyph::Refresh => {
+                paint.circle_stroke(c, 5.5, s);
+                line(at(3.0, -5.0), at(6.5, -2.5));
+                line(at(6.5, -2.5), at(3.5, -0.5));
+            }
+            Glyph::CollapseAll => {
+                paint.rect_stroke(
+                    egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)),
+                    1.0,
+                    s,
+                    egui::StrokeKind::Inside,
+                );
+                line(at(-3.5, 0.0), at(3.5, 0.0));
+            }
+            Glyph::ExpandAll => {
+                paint.rect_stroke(
+                    egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)),
+                    1.0,
+                    s,
+                    egui::StrokeKind::Inside,
+                );
+                line(at(-3.5, 0.0), at(3.5, 0.0));
+                line(at(0.0, -3.5), at(0.0, 3.5));
+            }
+            Glyph::Pin => {
+                line(at(-4.0, -4.0), at(4.0, -4.0));
+                line(at(-2.5, -4.0), at(-2.5, 1.0));
+                line(at(2.5, -4.0), at(2.5, 1.0));
+                line(at(-4.5, 1.0), at(4.5, 1.0));
+                line(at(0.0, 1.0), at(0.0, 6.0));
+            }
+            Glyph::Hidden => {
+                line(at(-6.5, 0.0), at(0.0, -4.0));
+                line(at(0.0, -4.0), at(6.5, 0.0));
+                line(at(6.5, 0.0), at(0.0, 4.0));
+                line(at(0.0, 4.0), at(-6.5, 0.0));
+                paint.circle_filled(c, 1.8, visuals.fg_stroke.color);
+            }
+            Glyph::Fit => {
+                line(at(-6.0, -6.0), at(-2.0, -6.0));
+                line(at(-6.0, -6.0), at(-6.0, -2.0));
+                line(at(6.0, -6.0), at(2.0, -6.0));
+                line(at(6.0, -6.0), at(6.0, -2.0));
+                line(at(-6.0, 6.0), at(-2.0, 6.0));
+                line(at(-6.0, 6.0), at(-6.0, 2.0));
+                line(at(6.0, 6.0), at(2.0, 6.0));
+                line(at(6.0, 6.0), at(6.0, 2.0));
+            }
+            Glyph::Hide => {
+                line(at(-6.0, -6.0), at(6.0, 6.0));
+                paint.circle_stroke(c, 3.5, s);
+            }
+            Glyph::Isolate => {
+                paint.rect_stroke(
+                    egui::Rect::from_center_size(c, egui::vec2(7.0, 7.0)),
+                    0.5,
+                    s,
+                    egui::StrokeKind::Inside,
+                );
+                paint.rect_stroke(
+                    egui::Rect::from_center_size(c, egui::vec2(13.0, 13.0)),
+                    1.0,
+                    egui::Stroke::new(1.0, visuals.fg_stroke.color.linear_multiply(0.5)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            Glyph::ShowAll => {
+                paint.rect_stroke(
+                    egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)),
+                    1.0,
+                    s,
+                    egui::StrokeKind::Inside,
+                );
+                line(at(-3.0, 0.0), at(-0.5, 3.0));
+                line(at(-0.5, 3.0), at(4.0, -3.0));
+            }
+            Glyph::ZoomIn => {
+                paint.circle_stroke(at(-1.5, -1.5), 4.5, s);
+                line(at(2.0, 2.0), at(6.0, 6.0));
+                line(at(-3.5, -1.5), at(0.5, -1.5));
+                line(at(-1.5, -3.5), at(-1.5, 0.5));
+            }
+            Glyph::ZoomOut => {
+                paint.circle_stroke(at(-1.5, -1.5), 4.5, s);
+                line(at(2.0, 2.0), at(6.0, 6.0));
+                line(at(-3.5, -1.5), at(0.5, -1.5));
+            }
+            Glyph::RotateLeft => {
+                paint.circle_stroke(c, 5.0, s);
+                line(at(-5.0, -1.0), at(-2.5, -4.5));
+                line(at(-5.0, -1.0), at(-1.5, 1.0));
+            }
+            Glyph::RotateRight => {
+                paint.circle_stroke(c, 5.0, s);
+                line(at(5.0, -1.0), at(2.5, -4.5));
+                line(at(5.0, -1.0), at(1.5, 1.0));
+            }
+            Glyph::FitWidth => {
+                line(at(-6.0, 0.0), at(6.0, 0.0));
+                line(at(-6.0, 0.0), at(-3.0, -3.0));
+                line(at(-6.0, 0.0), at(-3.0, 3.0));
+                line(at(6.0, 0.0), at(3.0, -3.0));
+                line(at(6.0, 0.0), at(3.0, 3.0));
             }
             _ => {
                 paint.rect_stroke(
@@ -242,6 +371,9 @@ pub(super) struct Shell {
     raster_turns: HashMap<usize, u8>,
     pdf_quality_since: HashMap<usize, PdfQualityRequest>,
     pdf_quality_failed: HashMap<(usize, u32), u32>,
+    pdf_continuous: HashMap<usize, bool>,
+    pdf_page_cache: HashMap<(usize, u32), egui::TextureHandle>,
+    combined_pdfs: HashMap<usize, Vec<(PathBuf, u32)>>,
     pub(super) markup: super::markup::Markup,
     comparisons: HashMap<usize, Comparison>,
     pub(super) theme: Mode,
@@ -435,6 +567,8 @@ enum DocumentBody {
     Workbook(ExcelSession),
     Docx(DocxSession),
     Ifc(super::IfcView),
+    Audio(super::audio_preview::AudioSession),
+    Video(PathBuf),
 }
 
 struct ExcelSession {
@@ -509,8 +643,17 @@ fn auto_fit_column_width(sheet: &super::xlsx_preview::Sheet, column: usize) -> f
 
 impl ExcelSession {
     fn new(workbook: super::xlsx_preview::Workbook) -> Self {
-        let views = (0..workbook.sheets.len())
-            .map(|_| ExcelSheetView::default())
+        let views = workbook
+            .sheets
+            .iter()
+            .map(|sheet| {
+                let mut view = ExcelSheetView::default();
+                for column in 0..sheet.columns {
+                    view.column_widths
+                        .insert(column, auto_fit_column_width(sheet, column));
+                }
+                view
+            })
             .collect();
         Self {
             workbook,
@@ -804,6 +947,9 @@ impl Shell {
             raster_turns: HashMap::new(),
             pdf_quality_since: HashMap::new(),
             pdf_quality_failed: HashMap::new(),
+            pdf_continuous: HashMap::new(),
+            pdf_page_cache: HashMap::new(),
+            combined_pdfs: HashMap::new(),
             markup: Default::default(),
             comparisons: HashMap::new(),
             theme,
@@ -2019,6 +2165,43 @@ impl Shell {
                     if open_now { self.open_raster(ui.ctx(), active, &path, kind, false); }
                     if menu { row.context_menu(|ui| {
                         if ui.button("View in New Tab").clicked() { self.open_raster(ui.ctx(), active, &path, kind, true); ui.close(); }
+                        if kind == PreviewKind::Pdf && self.selected_files.len() > 1 && self.selected_files.iter().all(|p| PreviewKind::select(p) == Some(PreviewKind::Pdf)) {
+                            if ui.button(format!("View Together ({} PDFs)", self.selected_files.len())).clicked() {
+                                let pdfs: Vec<PathBuf> = self.selected_files.iter().cloned().collect();
+                                for pdf in pdfs {
+                                    self.open_raster(ui.ctx(), active, &pdf, PreviewKind::Pdf, true);
+                                }
+                                ui.close();
+                            }
+                        }
+                        self.file_actions(ui, &path);
+                    }); }
+                } else if entry.kind == Kind::File && super::audio_preview::accepts(&path) {
+                    let selected = self.documents.get(active).is_some_and(|d| d.path == path);
+                    let (row, open_now, menu) = self.file_row(ui, &path, entry.name, selected);
+                    if row.has_focus() { *focused = Some(path.clone()); }
+                    if open_now { self.open_audio_playlist(active, vec![path.clone()], false); }
+                    if menu { row.context_menu(|ui| {
+                        if ui.button("Play in New Tab").clicked() {
+                            self.open_audio_playlist(active, vec![path.clone()], true);
+                            ui.close();
+                        }
+                        if self.selected_files.len() > 1 && self.selected_files.iter().all(|p| super::audio_preview::accepts(p)) {
+                            if ui.button(format!("Play Together (Playlist, {} tracks)", self.selected_files.len())).clicked() {
+                                let tracks: Vec<PathBuf> = self.selected_files.iter().cloned().collect();
+                                self.open_audio_playlist(active, tracks, true);
+                                ui.close();
+                            }
+                        }
+                        self.file_actions(ui, &path);
+                    }); }
+                } else if entry.kind == Kind::File && super::audio_preview::accepts_video(&path) {
+                    let selected = self.documents.get(active).is_some_and(|d| d.path == path);
+                    let (row, open_now, menu) = self.file_row(ui, &path, entry.name, selected);
+                    if row.has_focus() { *focused = Some(path.clone()); }
+                    if open_now { self.open_video(active, &path, false); }
+                    if menu { row.context_menu(|ui| {
+                        if ui.button("View in New Tab").clicked() { self.open_video(active, &path, true); ui.close(); }
                         self.file_actions(ui, &path);
                     }); }
                 } else if entry.kind == Kind::File {
@@ -2121,6 +2304,7 @@ impl Shell {
     }
     pub(super) fn workbook_pane(&mut self, ui: &mut egui::Ui, index: usize) -> bool {
         const ROW_HEADER: f32 = 48.0;
+        let p = self.theme.palette();
         let Some(DocumentBody::Workbook(session)) = self
             .documents
             .get_mut(&index)
@@ -2134,163 +2318,13 @@ impl Shell {
         }
 
         let mut interacted = false;
-        let mut selected_sheet = session.active_sheet.min(session.workbook.sheets.len() - 1);
-        ui.horizontal_wrapped(|ui| {
-            for (sheet_index, sheet) in session.workbook.sheets.iter().enumerate() {
-                if ui
-                    .selectable_label(selected_sheet == sheet_index, &sheet.name)
-                    .clicked()
-                {
-                    selected_sheet = sheet_index;
-                    interacted = true;
-                }
-            }
-        });
+        let selected_sheet = session.active_sheet.min(session.workbook.sheets.len() - 1);
         session.active_sheet = selected_sheet;
         let workbook_clipped = session.workbook.clipped;
         let (workbook, views) = (&session.workbook, &mut session.views);
         let sheet = &workbook.sheets[selected_sheet];
         let view = &mut views[selected_sheet];
 
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Find / filter");
-            let filter = ui.add(egui::TextEdit::singleline(&mut view.filter).desired_width(180.0));
-            if filter.clicked() || filter.has_focus() {
-                interacted = true;
-            }
-            if filter.changed() {
-                let query = view.filter.to_lowercase();
-                view.matching_rows = if query.is_empty() {
-                    None
-                } else {
-                    Some(
-                        sheet
-                            .rows
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, row)| {
-                                row.iter().any(|cell| cell.to_lowercase().contains(&query))
-                            })
-                            .map(|(row, _)| row)
-                            .collect(),
-                    )
-                };
-                interacted = true;
-            }
-            if ui.button("Clear filter").clicked() {
-                view.filter.clear();
-                view.matching_rows = None;
-                interacted = true;
-            }
-            ui.separator();
-            if ui
-                .add_enabled(view.selection.is_some(), egui::Button::new("Copy range"))
-                .clicked()
-            {
-                if let Some(selection) = view.selection {
-                    match selection_tsv(sheet, selection) {
-                        Ok(text) => ui.ctx().copy_text(text),
-                        Err(error) => {
-                            ui.weak(error);
-                        }
-                    }
-                }
-                interacted = true;
-            }
-            if ui
-                .add_enabled(view.selection.is_some(), egui::Button::new("Hide row(s)"))
-                .clicked()
-            {
-                if let Some(selection) = view.selection {
-                    let (top, _, bottom, _) = selection.bounds();
-                    view.hidden_rows.extend(top..=bottom);
-                }
-                interacted = true;
-            }
-            if ui
-                .add_enabled(
-                    !view.hidden_rows.is_empty(),
-                    egui::Button::new("Unhide rows"),
-                )
-                .clicked()
-            {
-                view.hidden_rows.clear();
-                interacted = true;
-            }
-            if ui
-                .add_enabled(
-                    view.selection.is_some(),
-                    egui::Button::new("Hide column(s)"),
-                )
-                .clicked()
-            {
-                if let Some(selection) = view.selection {
-                    let (_, left, _, right) = selection.bounds();
-                    view.hidden_columns.extend(left..=right);
-                }
-                interacted = true;
-            }
-            if ui
-                .add_enabled(
-                    !view.hidden_columns.is_empty(),
-                    egui::Button::new("Unhide columns"),
-                )
-                .clicked()
-            {
-                view.hidden_columns.clear();
-                interacted = true;
-            }
-            if ui
-                .add_enabled(
-                    view.selection.is_some(),
-                    egui::Button::new("Auto-fit columns"),
-                )
-                .clicked()
-            {
-                if let Some((_, left, _, right)) = view.selection.map(CellRange::bounds) {
-                    for column in left..=right {
-                        view.column_widths
-                            .insert(column, auto_fit_column_width(sheet, column));
-                    }
-                }
-                interacted = true;
-            }
-            let selected_columns = view
-                .selection
-                .map(CellRange::bounds)
-                .map(|(_, left, _, right)| left..=right);
-            let mut width = selected_columns
-                .as_ref()
-                .and_then(|columns| columns.clone().next())
-                .and_then(|column| view.column_widths.get(&column).copied())
-                .unwrap_or(EXCEL_DEFAULT_COLUMN_WIDTH);
-            if ui
-                .add_enabled(
-                    view.selection.is_some(),
-                    egui::DragValue::new(&mut width)
-                        .range(EXCEL_MIN_COLUMN_WIDTH..=EXCEL_MAX_COLUMN_WIDTH)
-                        .speed(2.0)
-                        .suffix(" px"),
-                )
-                .changed()
-            {
-                if let Some(columns) = selected_columns {
-                    for column in columns {
-                        view.column_widths.insert(column, width);
-                    }
-                }
-                interacted = true;
-            }
-            if ui.small_button("−").clicked() {
-                view.zoom = (view.zoom / 1.1).clamp(0.6, 2.0);
-                interacted = true;
-            }
-            ui.label(format!("{:.0}%", view.zoom * 100.0));
-            if ui.small_button("+").clicked() {
-                view.zoom = (view.zoom * 1.1).clamp(0.6, 2.0);
-                interacted = true;
-            }
-        });
         if workbook_clipped || sheet.clipped {
             ui.weak(
                 "Partial workbook preview: one or more sheet, cell, or text limits were reached.",
@@ -2315,7 +2349,6 @@ impl Shell {
                 }
             }
         }
-        let p = self.theme.palette();
         let row_height = (23.0 * view.zoom).round();
         let column_widths: Vec<f32> = visible_columns
             .iter()
@@ -2331,186 +2364,226 @@ impl Shell {
         let grid_line = egui::Stroke::new(1.0, p.border);
         let font_id = egui::FontId::proportional((12.0 * view.zoom).clamp(9.0, 20.0));
         let header_font = egui::FontId::proportional((11.0 * view.zoom).clamp(8.5, 18.0));
-        egui::ScrollArea::horizontal()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                ui.set_min_width(row_header + column_widths.iter().sum::<f32>());
-                ui.horizontal(|ui| {
-                    let (corner, _) = ui.allocate_exact_size(
-                        egui::vec2(row_header, row_height),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(corner, 0.0, p.header);
-                    ui.painter().rect_stroke(corner, 0.0, grid_line, egui::StrokeKind::Inside);
-                    for (&column, &column_width) in visible_columns.iter().zip(&column_widths) {
-                        let label = spreadsheet_column_name(column);
-                        let selected = view.selection.is_some_and(|range| {
-                            let (_, left, _, right) = range.bounds();
-                            (left..=right).contains(&column)
-                        });
-                        let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(column_width, row_height),
-                            egui::Sense::click(),
-                        );
-                        let fill = if selected {
-                            p.selected
-                        } else if resp.hovered() {
-                            p.hover
-                        } else {
-                            p.header
-                        };
-                        ui.painter().rect_filled(rect, 0.0, fill);
-                        ui.painter().rect_stroke(rect, 0.0, grid_line, egui::StrokeKind::Inside);
-                        ui.painter().with_clip_rect(rect).text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            label,
-                            header_font.clone(),
-                            if selected { p.selected_text } else { p.primary },
-                        );
-                        if resp.clicked() {
-                            let last_row = sheet.rows.len().saturating_sub(1);
-                            view.selection = Some(CellRange::new((0, column), (last_row, column)));
-                            interacted = true;
-                        }
-                    }
-                });
-                egui::ScrollArea::vertical()
+        let sheet_bar_height = 28.0;
+        let grid_height = (ui.available_height() - sheet_bar_height).max(80.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), grid_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                egui::ScrollArea::horizontal()
                     .auto_shrink([false, false])
-                    .show_rows(ui, row_height, visible_rows.len(), |ui, row_range| {
+                    .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                        let pointer_down = ui.input(|input| {
-                            input.pointer.button_down(egui::PointerButton::Primary)
-                        });
-                        for display_row in row_range {
-                            let row = visible_rows[display_row];
-                            let row_even = display_row % 2 == 1;
-                            let row_selected = view.selection.is_some_and(|range| {
-                                let (top, _, bottom, _) = range.bounds();
-                                (top..=bottom).contains(&row)
-                            });
-                            ui.horizontal(|ui| {
-                                let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
-                                    egui::vec2(row_header, row_height),
+                        ui.set_min_width(row_header + column_widths.iter().sum::<f32>());
+                        ui.horizontal(|ui| {
+                            let (corner, _) = ui.allocate_exact_size(
+                                egui::vec2(row_header, row_height),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(corner, 0.0, p.header);
+                            ui.painter().rect_stroke(
+                                corner,
+                                0.0,
+                                grid_line,
+                                egui::StrokeKind::Inside,
+                            );
+                            for (&column, &column_width) in
+                                visible_columns.iter().zip(&column_widths)
+                            {
+                                let label = spreadsheet_column_name(column);
+                                let selected = view.selection.is_some_and(|range| {
+                                    let (_, left, _, right) = range.bounds();
+                                    (left..=right).contains(&column)
+                                });
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(column_width, row_height),
                                     egui::Sense::click(),
                                 );
-                                let hdr_fill = if row_selected {
+                                let fill = if selected {
                                     p.selected
-                                } else if hdr_resp.hovered() {
+                                } else if resp.hovered() {
                                     p.hover
                                 } else {
                                     p.header
                                 };
-                                ui.painter().rect_filled(hdr_rect, 0.0, hdr_fill);
+                                ui.painter().rect_filled(rect, 0.0, fill);
                                 ui.painter().rect_stroke(
-                                    hdr_rect,
+                                    rect,
                                     0.0,
                                     grid_line,
                                     egui::StrokeKind::Inside,
                                 );
-                                ui.painter().with_clip_rect(hdr_rect).text(
-                                    hdr_rect.center(),
+                                ui.painter().with_clip_rect(rect).text(
+                                    rect.center(),
                                     egui::Align2::CENTER_CENTER,
-                                    (row + 1).to_string(),
+                                    label,
                                     header_font.clone(),
-                                    if row_selected {
-                                        p.selected_text
-                                    } else {
-                                        p.secondary
-                                    },
+                                    if selected { p.selected_text } else { p.primary },
                                 );
-                                if hdr_resp.clicked() {
-                                    let last_column = sheet.columns.saturating_sub(1);
+                                if resp.clicked() {
+                                    let last_row = sheet.rows.len().saturating_sub(1);
                                     view.selection =
-                                        Some(CellRange::new((row, 0), (row, last_column)));
+                                        Some(CellRange::new((0, column), (last_row, column)));
                                     interacted = true;
                                 }
-                                for (&column, &column_width) in
-                                    visible_columns.iter().zip(&column_widths)
-                                {
-                                    let value = sheet.cell(row, column);
-                                    let selected = view
-                                        .selection
-                                        .is_some_and(|range| range.contains(row, column));
-                                    let (cell_rect, response) = ui.allocate_exact_size(
-                                        egui::vec2(column_width, row_height),
-                                        egui::Sense::click_and_drag(),
-                                    );
-                                    let cell_fill = if selected {
-                                        p.selected
-                                    } else if response.hovered() {
-                                        p.hover
-                                    } else if row_even {
-                                        p.panel
-                                    } else {
-                                        p.workspace
-                                    };
-                                    ui.painter().rect_filled(cell_rect, 0.0, cell_fill);
-                                    ui.painter().rect_stroke(
-                                        cell_rect,
-                                        0.0,
-                                        if selected {
-                                            egui::Stroke::new(1.0, p.accent)
+                            }
+                        });
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show_rows(ui, row_height, visible_rows.len(), |ui, row_range| {
+                                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                                let pointer_down = ui.input(|input| {
+                                    input.pointer.button_down(egui::PointerButton::Primary)
+                                });
+                                for display_row in row_range {
+                                    let row = visible_rows[display_row];
+                                    let row_even = display_row % 2 == 1;
+                                    let row_selected = view.selection.is_some_and(|range| {
+                                        let (top, _, bottom, _) = range.bounds();
+                                        (top..=bottom).contains(&row)
+                                    });
+                                    ui.horizontal(|ui| {
+                                        let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
+                                            egui::vec2(row_header, row_height),
+                                            egui::Sense::click(),
+                                        );
+                                        let hdr_fill = if row_selected {
+                                            p.selected
+                                        } else if hdr_resp.hovered() {
+                                            p.hover
                                         } else {
-                                            grid_line
-                                        },
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    if !value.is_empty() {
-                                        let text_rect = cell_rect.shrink2(egui::vec2(5.0, 2.0));
-                                        ui.painter().with_clip_rect(text_rect).text(
-                                            egui::pos2(text_rect.left(), cell_rect.center().y),
-                                            egui::Align2::LEFT_CENTER,
-                                            value,
-                                            font_id.clone(),
-                                            if selected {
+                                            p.header
+                                        };
+                                        ui.painter().rect_filled(hdr_rect, 0.0, hdr_fill);
+                                        ui.painter().rect_stroke(
+                                            hdr_rect,
+                                            0.0,
+                                            grid_line,
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        ui.painter().with_clip_rect(hdr_rect).text(
+                                            hdr_rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            (row + 1).to_string(),
+                                            header_font.clone(),
+                                            if row_selected {
                                                 p.selected_text
                                             } else {
-                                                p.primary
+                                                p.secondary
                                             },
                                         );
-                                    }
-                                    if response.drag_started() {
-                                        let shift = ui.input(|input| input.modifiers.shift);
-                                        let anchor = if shift {
-                                            view.selection
-                                                .map_or((row, column), |range| range.anchor)
-                                        } else {
-                                            (row, column)
-                                        };
-                                        view.drag_anchor = Some(anchor);
-                                        view.selection =
-                                            Some(CellRange::new(anchor, (row, column)));
-                                        interacted = true;
-                                    }
-                                    if response.hovered() && pointer_down {
-                                        if let Some(anchor) = view.drag_anchor {
+                                        if hdr_resp.clicked() {
+                                            let last_column = sheet.columns.saturating_sub(1);
                                             view.selection =
-                                                Some(CellRange::new(anchor, (row, column)));
+                                                Some(CellRange::new((row, 0), (row, last_column)));
                                             interacted = true;
                                         }
-                                    }
-                                    if response.clicked() {
-                                        let shift = ui.input(|input| input.modifiers.shift);
-                                        let anchor = if shift {
-                                            view.selection
-                                                .map_or((row, column), |range| range.anchor)
-                                        } else {
-                                            (row, column)
-                                        };
-                                        view.selection =
-                                            Some(CellRange::new(anchor, (row, column)));
-                                        interacted = true;
-                                    }
+                                        for (&column, &column_width) in
+                                            visible_columns.iter().zip(&column_widths)
+                                        {
+                                            let value = sheet.cell(row, column);
+                                            let selected = view
+                                                .selection
+                                                .is_some_and(|range| range.contains(row, column));
+                                            let (cell_rect, response) = ui.allocate_exact_size(
+                                                egui::vec2(column_width, row_height),
+                                                egui::Sense::click_and_drag(),
+                                            );
+                                            let cell_fill = if selected {
+                                                p.selected
+                                            } else if response.hovered() {
+                                                p.hover
+                                            } else if row_even {
+                                                p.panel
+                                            } else {
+                                                p.workspace
+                                            };
+                                            ui.painter().rect_filled(cell_rect, 0.0, cell_fill);
+                                            ui.painter().rect_stroke(
+                                                cell_rect,
+                                                0.0,
+                                                if selected {
+                                                    egui::Stroke::new(1.0, p.accent)
+                                                } else {
+                                                    grid_line
+                                                },
+                                                egui::StrokeKind::Inside,
+                                            );
+                                            if !value.is_empty() {
+                                                let text_rect =
+                                                    cell_rect.shrink2(egui::vec2(6.0, 2.0));
+                                                let numeric = value.trim().parse::<f64>().is_ok();
+                                                let (pos, align) = if numeric {
+                                                    (
+                                                        egui::pos2(
+                                                            text_rect.right(),
+                                                            cell_rect.center().y,
+                                                        ),
+                                                        egui::Align2::RIGHT_CENTER,
+                                                    )
+                                                } else {
+                                                    (
+                                                        egui::pos2(
+                                                            text_rect.left(),
+                                                            cell_rect.center().y,
+                                                        ),
+                                                        egui::Align2::LEFT_CENTER,
+                                                    )
+                                                };
+                                                ui.painter().with_clip_rect(text_rect).text(
+                                                    pos,
+                                                    align,
+                                                    value,
+                                                    font_id.clone(),
+                                                    if selected {
+                                                        p.selected_text
+                                                    } else {
+                                                        p.primary
+                                                    },
+                                                );
+                                            }
+                                            if response.drag_started() {
+                                                let shift = ui.input(|input| input.modifiers.shift);
+                                                let anchor = if shift {
+                                                    view.selection
+                                                        .map_or((row, column), |range| range.anchor)
+                                                } else {
+                                                    (row, column)
+                                                };
+                                                view.drag_anchor = Some(anchor);
+                                                view.selection =
+                                                    Some(CellRange::new(anchor, (row, column)));
+                                                interacted = true;
+                                            }
+                                            if response.hovered() && pointer_down {
+                                                if let Some(anchor) = view.drag_anchor {
+                                                    view.selection =
+                                                        Some(CellRange::new(anchor, (row, column)));
+                                                    interacted = true;
+                                                }
+                                            }
+                                            if response.clicked() {
+                                                let shift = ui.input(|input| input.modifiers.shift);
+                                                let anchor = if shift {
+                                                    view.selection
+                                                        .map_or((row, column), |range| range.anchor)
+                                                } else {
+                                                    (row, column)
+                                                };
+                                                view.selection =
+                                                    Some(CellRange::new(anchor, (row, column)));
+                                                interacted = true;
+                                            }
+                                        }
+                                    });
+                                }
+                                if !pointer_down {
+                                    view.drag_anchor = None;
                                 }
                             });
-                        }
-                        if !pointer_down {
-                            view.drag_anchor = None;
-                        }
                     });
-            });
+            },
+        );
         if visible_rows.is_empty() {
             ui.weak(if sheet.rows.is_empty() {
                 "This worksheet has no populated rows."
@@ -2518,7 +2591,135 @@ impl Shell {
                 "No rows match the filter or visibility settings."
             });
         }
+        egui::Frame::new()
+            .fill(p.docbar)
+            .inner_margin(egui::Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let mut next_sheet = selected_sheet;
+                    for (sheet_index, s) in session.workbook.sheets.iter().enumerate() {
+                        if ui
+                            .selectable_label(selected_sheet == sheet_index, &s.name)
+                            .clicked()
+                        {
+                            next_sheet = sheet_index;
+                            interacted = true;
+                        }
+                    }
+                    session.active_sheet = next_sheet;
+                });
+            });
         interacted
+    }
+    fn excel_ribbon_controls(&mut self, ui: &mut egui::Ui, index: usize) {
+        let p = self.theme.palette();
+        let Some(DocumentBody::Workbook(session)) = self
+            .documents
+            .get_mut(&index)
+            .map(|document| &mut document.body)
+        else {
+            return;
+        };
+        if session.workbook.sheets.is_empty() {
+            return;
+        }
+        let selected_sheet = session.active_sheet.min(session.workbook.sheets.len() - 1);
+        let sheet = &session.workbook.sheets[selected_sheet];
+        let view = &mut session.views[selected_sheet];
+        ribbon_group(ui, "FILTER", p, |ui| {
+            let filter = ui.add(
+                egui::TextEdit::singleline(&mut view.filter)
+                    .desired_width(140.0)
+                    .hint_text("Find / filter"),
+            );
+            if filter.changed() {
+                let query = view.filter.to_lowercase();
+                view.matching_rows = if query.is_empty() {
+                    None
+                } else {
+                    Some(
+                        sheet
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, row)| {
+                                row.iter().any(|cell| cell.to_lowercase().contains(&query))
+                            })
+                            .map(|(row, _)| row)
+                            .collect(),
+                    )
+                };
+            }
+            if ui.button("Clear").clicked() {
+                view.filter.clear();
+                view.matching_rows = None;
+            }
+        });
+        ribbon_group(ui, "CELLS & VIEW", p, |ui| {
+            if ui
+                .add_enabled(view.selection.is_some(), egui::Button::new("Copy Range"))
+                .clicked()
+            {
+                if let Some(selection) = view.selection {
+                    if let Ok(text) = selection_tsv(sheet, selection) {
+                        ui.ctx().copy_text(text);
+                    }
+                }
+            }
+            if ui
+                .add_enabled(view.selection.is_some(), egui::Button::new("Hide Rows"))
+                .clicked()
+            {
+                if let Some(selection) = view.selection {
+                    let (top, _, bottom, _) = selection.bounds();
+                    view.hidden_rows.extend(top..=bottom);
+                }
+            }
+            if ui
+                .add_enabled(!view.hidden_rows.is_empty(), egui::Button::new("Unhide Rows"))
+                .clicked()
+            {
+                view.hidden_rows.clear();
+            }
+            if ui
+                .add_enabled(view.selection.is_some(), egui::Button::new("Hide Cols"))
+                .clicked()
+            {
+                if let Some(selection) = view.selection {
+                    let (_, left, _, right) = selection.bounds();
+                    view.hidden_columns.extend(left..=right);
+                }
+            }
+            if ui
+                .add_enabled(
+                    !view.hidden_columns.is_empty(),
+                    egui::Button::new("Unhide Cols"),
+                )
+                .clicked()
+            {
+                view.hidden_columns.clear();
+            }
+            if ui
+                .add_enabled(view.selection.is_some(), egui::Button::new("Auto-Fit"))
+                .clicked()
+            {
+                if let Some((_, left, _, right)) = view.selection.map(CellRange::bounds) {
+                    for column in left..=right {
+                        view.column_widths
+                            .insert(column, auto_fit_column_width(sheet, column));
+                    }
+                }
+            }
+        });
+        ribbon_group(ui, "ZOOM", p, |ui| {
+            if ui.small_button("−").clicked() {
+                view.zoom = (view.zoom / 1.1).clamp(0.6, 2.0);
+            }
+            ui.label(format!("{:.0}%", view.zoom * 100.0));
+            if ui.small_button("+").clicked() {
+                view.zoom = (view.zoom * 1.1).clamp(0.6, 2.0);
+            }
+        });
     }
     pub(super) fn docx_pane(&mut self, ui: &mut egui::Ui, index: usize) -> bool {
         const ROW_HEIGHT: f32 = 28.0;
@@ -2586,40 +2787,241 @@ impl Shell {
         }
         let zoom = session.zoom;
         let total_rows = matching.map_or(session.document.paragraphs.len(), <[usize]>::len);
+        let p = self.theme.palette();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show_rows(ui, ROW_HEIGHT * zoom, total_rows, |ui, range| {
-                for display_index in range {
-                    let index = matching.map_or(display_index, |matches| matches[display_index]);
-                    let paragraph = &session.document.paragraphs[index];
-                    let matched = matching.is_some();
-                    let display = if paragraph.is_empty() { " " } else { paragraph };
-                    let response = ui
-                        .add_sized(
-                            egui::vec2(ui.available_width(), ROW_HEIGHT * zoom),
-                            egui::Label::new(
-                                egui::RichText::new(display)
-                                    .size(14.0 * zoom)
-                                    .background_color(if matched {
-                                        egui::Color32::from_rgb(90, 75, 28)
-                                    } else {
-                                        egui::Color32::TRANSPARENT
-                                    }),
-                            )
-                            .halign(egui::Align::Min)
-                            .selectable(true)
-                            .truncate(),
-                        )
-                        .on_hover_text(paragraph);
-                    if response.clicked() || response.has_focus() {
-                        interacted = true;
-                    }
-                }
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    let doc_width = ui.available_width().min(860.0).max(200.0);
+                    egui::Frame::new()
+                        .fill(p.panel)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .inner_margin(egui::Margin::symmetric(24, 18))
+                        .show(ui, |ui| {
+                            ui.set_width(doc_width);
+                            for display_index in 0..total_rows {
+                                let index =
+                                    matching.map_or(display_index, |matches| matches[display_index]);
+                                let paragraph = &session.document.paragraphs[index];
+                                let matched = matching.is_some();
+                                if paragraph.is_empty() {
+                                    ui.add_space(6.0 * zoom);
+                                    continue;
+                                }
+                                let resp = ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(paragraph)
+                                            .size(13.5 * zoom)
+                                            .color(p.primary)
+                                            .background_color(if matched {
+                                                egui::Color32::from_rgb(90, 75, 28)
+                                            } else {
+                                                egui::Color32::TRANSPARENT
+                                            }),
+                                    )
+                                    .wrap()
+                                    .selectable(true),
+                                );
+                                if resp.clicked() {
+                                    interacted = true;
+                                }
+                                ui.add_space(4.0 * zoom);
+                            }
+                        });
+                });
             });
         if session.document.paragraphs.is_empty() {
             ui.weak("No readable text paragraphs found.");
         }
         interacted
+    }
+    pub(super) fn has_audio(&self, index: usize) -> bool {
+        self.documents
+            .get(&index)
+            .is_some_and(|doc| matches!(&doc.body, DocumentBody::Audio(_)))
+    }
+    pub(super) fn has_video(&self, index: usize) -> bool {
+        self.documents
+            .get(&index)
+            .is_some_and(|doc| matches!(&doc.body, DocumentBody::Video(_)))
+    }
+    pub(super) fn audio_pane(&mut self, ui: &mut egui::Ui, index: usize) -> bool {
+        let Some(DocumentBody::Audio(session)) = self
+            .documents
+            .get_mut(&index)
+            .map(|document| &mut document.body)
+        else {
+            return false;
+        };
+        let p = self.theme.palette();
+        let state = session.snapshot();
+        if state.playing {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        let mut interacted = false;
+        egui::Frame::new()
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.strong(format!("AUDIO PLAYLIST ({} tracks)", session.tracks.len()));
+                ui.add_space(6.0);
+                if let Some(current_path) = session.tracks.get(state.current) {
+                    let name = current_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| current_path.display().to_string());
+                    ui.label(
+                        RichText::new(format!("Now: {name}"))
+                            .size(15.0)
+                            .color(p.accent),
+                    );
+                }
+                if let Some(err) = &state.error {
+                    ui.label(RichText::new(err).color(Color32::from_rgb(220, 110, 110)));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(state.current > 0, egui::Button::new("Prev"))
+                        .clicked()
+                    {
+                        session.play_index(state.current.saturating_sub(1));
+                        interacted = true;
+                    }
+                    let play_label = if state.playing { "Pause" } else { "Play" };
+                    if ui.button(play_label).clicked() {
+                        session.toggle_pause();
+                        interacted = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            state.current + 1 < session.tracks.len(),
+                            egui::Button::new("Next"),
+                        )
+                        .clicked()
+                    {
+                        session.play_index(state.current + 1);
+                        interacted = true;
+                    }
+                    let mut loop_on = state.loop_playlist;
+                    if ui.checkbox(&mut loop_on, "Loop").changed() {
+                        session.set_loop(loop_on);
+                        interacted = true;
+                    }
+                    let mut vol = state.volume;
+                    if ui
+                        .add(egui::Slider::new(&mut vol, 0.0..=1.5).text("Vol"))
+                        .changed()
+                    {
+                        session.set_volume(vol);
+                        interacted = true;
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for (i, track) in session.tracks.iter().enumerate() {
+                        let name = track
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| track.display().to_string());
+                        let prefix = if i == state.current && state.playing {
+                            "▶ "
+                        } else {
+                            ""
+                        };
+                        if ui
+                            .selectable_label(
+                                i == state.current,
+                                format!("{prefix}{}. {name}", i + 1),
+                            )
+                            .clicked()
+                        {
+                            session.play_index(i);
+                            interacted = true;
+                        }
+                    }
+                });
+            });
+        interacted
+    }
+    pub(super) fn video_pane(&mut self, ui: &mut egui::Ui, index: usize) -> bool {
+        let Some(DocumentBody::Video(path)) = self
+            .documents
+            .get(&index)
+            .map(|document| &document.body)
+            .and_then(|b| match b {
+                DocumentBody::Video(p) => Some(DocumentBody::Video(p.clone())),
+                _ => None,
+            })
+        else {
+            return false;
+        };
+        let mut interacted = false;
+        ui.centered_and_justified(|ui| {
+            ui.vertical_centered(|ui| {
+                ui.strong(
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string()),
+                );
+                ui.add_space(6.0);
+                ui.weak("Video playback uses the system media player in Phase 1.");
+                ui.add_space(8.0);
+                if ui.button("Open in System Player").clicked() {
+                    let _ = folder_tree::open_associated(&path);
+                    interacted = true;
+                }
+            });
+        });
+        interacted
+    }
+    fn open_audio_playlist(&mut self, active: &mut usize, tracks: Vec<PathBuf>, new_tab: bool) {
+        if tracks.is_empty() {
+            return;
+        }
+        let primary = tracks[0].clone();
+        let title = if tracks.len() > 1 {
+            format!("Playlist ({} tracks)", tracks.len())
+        } else {
+            primary
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Audio".into())
+        };
+        let id = self.next_document;
+        self.next_document += 1;
+        let session = super::audio_preview::AudioSession::new(tracks);
+        self.documents.insert(
+            id,
+            Document {
+                path: primary,
+                body: DocumentBody::Audio(session),
+            },
+        );
+        self.open(active, id, new_tab);
+    }
+    fn open_video(&mut self, active: &mut usize, path: &Path, new_tab: bool) {
+        if let Some(id) = self
+            .documents
+            .iter()
+            .find_map(|(id, d)| (d.path.as_path() == path).then_some(*id))
+        {
+            self.open(active, id, new_tab);
+            return;
+        }
+        let id = self.next_document;
+        self.next_document += 1;
+        let title = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Video".into());
+        self.documents.insert(
+            id,
+            Document {
+                path: path.to_owned(),
+                body: DocumentBody::Video(path.to_owned()),
+            },
+        );
+        self.open(active, id, new_tab);
     }
     pub(super) fn ifc(&self, index: usize) -> Option<&super::IfcView> {
         match &self.documents.get(&index)?.body {
@@ -2640,6 +3042,8 @@ impl Shell {
             Some(DocumentBody::Workbook(_)) => "Excel",
             Some(DocumentBody::Docx(_)) => "Word (DOCX)",
             Some(DocumentBody::Ifc(_)) => "IFC",
+            Some(DocumentBody::Audio(_)) => "Audio",
+            Some(DocumentBody::Video(_)) => "Video",
             None => TYPES.get(index).copied().unwrap_or("Document"),
         }
     }
@@ -3032,6 +3436,9 @@ impl Shell {
                     egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
                     egui::TextureOptions::LINEAR,
                 );
+                if job.kind == PreviewKind::Pdf {
+                    self.pdf_page_cache.insert((id, index), texture.clone());
+                }
                 DocumentBody::Raster(job.kind, texture, page)
             }
             _ => {
@@ -3166,6 +3573,35 @@ impl Shell {
             self.fit_page(index);
         }
     }
+    pub(super) fn pdf_continuous(&self, index: usize) -> bool {
+        self.pdf_continuous.get(&index).copied().unwrap_or(true)
+    }
+    pub(super) fn pdf_next_page_descriptor(
+        &mut self,
+        ctx: &egui::Context,
+        tab: usize,
+    ) -> Option<(egui::TextureId, egui::Vec2)> {
+        let page = self.pdf_page(tab)?;
+        let next = page.index + 1;
+        if next >= page.count {
+            return None;
+        }
+        if let Some(tex) = self.pdf_page_cache.get(&(tab, next)) {
+            return Some((tex.id(), tex.resolution_vec2()));
+        }
+        if self.pending_raster.is_none() {
+            if let Some(path) = self.documents.get(&tab).map(|d| d.path.clone()) {
+                let _ = self.start_raster_at_width(
+                    ctx,
+                    &path,
+                    PreviewKind::Pdf,
+                    RasterDestination::Page { tab, index: next },
+                    super::pdf_preview::INITIAL_RENDER_WIDTH,
+                );
+            }
+        }
+        None
+    }
     pub(super) fn raster_quarter_turns(&self, index: usize) -> u8 {
         self.raster_turns.get(&index).copied().unwrap_or(0)
     }
@@ -3282,6 +3718,23 @@ impl Shell {
         {
             self.change_zoom(index, None);
         }
+        if self.pdf_page(index).is_some() {
+            let continuous = self.pdf_continuous(index);
+            if ui
+                .selectable_label(!continuous, "Single")
+                .on_hover_text("Single page view")
+                .clicked()
+            {
+                self.pdf_continuous.insert(index, false);
+            }
+            if ui
+                .selectable_label(continuous, "Continuous")
+                .on_hover_text("Continuous 2-page scroll view")
+                .clicked()
+            {
+                self.pdf_continuous.insert(index, true);
+            }
+        }
     }
     fn open(&mut self, active: &mut usize, index: usize, new_tab: bool) {
         self.discard_raster();
@@ -3312,6 +3765,9 @@ impl Shell {
             self.documents.remove(&index);
             self.pdf_quality_since.remove(&index);
             self.pdf_quality_failed.retain(|(tab, _), _| *tab != index);
+            self.pdf_continuous.remove(&index);
+            self.pdf_page_cache.retain(|(tab, _), _| *tab != index);
+            self.combined_pdfs.remove(&index);
             self.raster_zoom.remove(&index);
             self.raster_fit.remove(&index);
             self.raster_pan.remove(&index);
@@ -3489,30 +3945,60 @@ impl Probe {
                                         _ if self.shell.ifc(self.active).is_some() => {
                                             if let Some(view) = self.shell.ifc_mut(self.active) {
                                                 ribbon_group(ui, "CAMERA", p, |ui| {
-                                                    if ui.button("Fit").clicked() {
+                                                    if icon_button(
+                                                        ui,
+                                                        Glyph::Fit,
+                                                        "Fit model to view",
+                                                        false,
+                                                        egui::vec2(26.0, 24.0),
+                                                        p.selected,
+                                                        p.tab_indicator,
+                                                    )
+                                                    .clicked()
+                                                    {
                                                         view.pose.reset();
                                                     }
                                                 });
                                                 ribbon_group(ui, "VISIBILITY", p, |ui| {
-                                                    if ui
-                                                        .add_enabled(
-                                                            !view.selected.is_empty(),
-                                                            egui::Button::new("Hide Selected"),
-                                                        )
-                                                        .clicked()
+                                                    if icon_button(
+                                                        ui,
+                                                        Glyph::Hide,
+                                                        "Hide Selected objects",
+                                                        false,
+                                                        egui::vec2(26.0, 24.0),
+                                                        p.selected,
+                                                        p.tab_indicator,
+                                                    )
+                                                    .clicked()
+                                                        && !view.selected.is_empty()
                                                     {
                                                         view.hide_selected();
                                                     }
-                                                    if ui
-                                                        .add_enabled(
-                                                            !view.selected.is_empty(),
-                                                            egui::Button::new("Isolate Selected"),
-                                                        )
-                                                        .clicked()
+                                                    if icon_button(
+                                                        ui,
+                                                        Glyph::Isolate,
+                                                        "Isolate Selected objects",
+                                                        false,
+                                                        egui::vec2(26.0, 24.0),
+                                                        p.selected,
+                                                        p.tab_indicator,
+                                                    )
+                                                    .clicked()
+                                                        && !view.selected.is_empty()
                                                     {
                                                         view.isolate_selection();
                                                     }
-                                                    if ui.button("Show All").clicked() {
+                                                    if icon_button(
+                                                        ui,
+                                                        Glyph::ShowAll,
+                                                        "Show All objects",
+                                                        false,
+                                                        egui::vec2(26.0, 24.0),
+                                                        p.selected,
+                                                        p.tab_indicator,
+                                                    )
+                                                    .clicked()
+                                                    {
                                                         view.visible.show_all();
                                                     }
                                                 });
@@ -3524,7 +4010,7 @@ impl Probe {
                                             });
                                         }
                                         _ if self.shell.has_workbook(self.active) => {
-                                            ui.label("Workbook values • Read only");
+                                            self.shell.excel_ribbon_controls(ui, self.active);
                                         }
                                         _ if self.shell.has_docx(self.active) => {
                                             ui.label("DOCX text preview • Read only");
@@ -3911,37 +4397,118 @@ impl Probe {
                         });
                     }
                     ui.horizontal(|ui| {
-                        if ui.small_button("Refresh").clicked() {
-                            if !self.shell.at_home {
-                                self.shell.browse(current.clone());
+                        if icon_button(
+                            ui,
+                            Glyph::Refresh,
+                            "Refresh current folder",
+                            false,
+                            egui::vec2(24.0, 22.0),
+                            p.selected,
+                            p.tab_indicator,
+                        )
+                        .clicked()
+                            && !self.shell.at_home
+                        {
+                            self.shell.browse(current.clone());
+                        }
+                        if icon_button(
+                            ui,
+                            Glyph::CollapseAll,
+                            "Collapse all folders",
+                            false,
+                            egui::vec2(24.0, 22.0),
+                            p.selected,
+                            p.tab_indicator,
+                        )
+                        .clicked()
+                        {
+                            self.shell.tree_epoch = self.shell.tree_epoch.wrapping_add(1);
+                        }
+                        if icon_button(
+                            ui,
+                            Glyph::ExpandAll,
+                            "Expand loaded folders",
+                            false,
+                            egui::vec2(24.0, 22.0),
+                            p.selected,
+                            p.tab_indicator,
+                        )
+                        .clicked()
+                        {
+                            let keys: Vec<PathBuf> =
+                                self.shell.folder_rows.keys().cloned().collect();
+                            for k in keys {
+                                let id = ui.make_persistent_id((self.shell.tree_epoch, &k));
+                                let mut state =
+                                    egui::collapsing_header::CollapsingState::load_with_default_open(
+                                        ui.ctx(),
+                                        id,
+                                        false,
+                                    );
+                                state.set_open(true);
+                                state.store(ui.ctx());
                             }
                         }
-                        if ui.small_button("Collapse All").clicked() {
-                            self.shell.tree_epoch = self.shell.tree_epoch.wrapping_add(1);
+                        if icon_button(
+                            ui,
+                            Glyph::Hidden,
+                            if self.shell.show_hidden {
+                                "Hide hidden files & folders"
+                            } else {
+                                "Show hidden files & folders"
+                            },
+                            self.shell.show_hidden,
+                            egui::vec2(24.0, 22.0),
+                            p.selected,
+                            p.tab_indicator,
+                        )
+                        .clicked()
+                        {
+                            self.shell.show_hidden = !self.shell.show_hidden;
+                            self.shell.start_search();
                         }
                         let pinned = self.shell.pin.as_ref().map(|pin| pin.root.clone());
                         if let Some(root) = pinned {
-                            if ui.small_button("Unpin").clicked() {
+                            if icon_button(
+                                ui,
+                                Glyph::Pin,
+                                "Unpin folder",
+                                true,
+                                egui::vec2(24.0, 22.0),
+                                p.selected,
+                                p.tab_indicator,
+                            )
+                            .clicked()
+                            {
                                 self.shell.unpin_folder();
                             }
                             let name = root
                                 .file_name()
                                 .map(|v| v.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| root.display().to_string());
-                            ui.weak(format!("Pinned: {name}"))
-                                .on_hover_text(root.display().to_string());
+                            ui.weak(name).on_hover_text(root.display().to_string());
                         } else if !self.shell.at_home {
                             let target = self
                                 .shell
                                 .selected_folder
                                 .clone()
                                 .unwrap_or_else(|| current.clone());
-                            let label = if self.shell.selected_folder.is_some() {
+                            let tip = if self.shell.selected_folder.is_some() {
                                 "Pin selected folder"
                             } else {
                                 "Pin current folder"
                             };
-                            if ui.small_button(label).clicked() {
+                            if icon_button(
+                                ui,
+                                Glyph::Pin,
+                                tip,
+                                false,
+                                egui::vec2(24.0, 22.0),
+                                p.selected,
+                                p.tab_indicator,
+                            )
+                            .clicked()
+                            {
                                 self.shell.pin_folder(target);
                             }
                         }
@@ -3952,21 +4519,69 @@ impl Probe {
                         let mut visible = Vec::new();
                         let mut focused = None;
                         if self.shell.at_home {
-                            match folder_tree::drive_roots() {
-                                Ok(roots) if roots.is_empty() => {
+                            match folder_tree::drive_info() {
+                                Ok(drives) if drives.is_empty() => {
                                     ui.weak("No mounted drives.");
                                 }
-                                Ok(roots) => {
-                                    for root in roots {
-                                        let label = root.display().to_string();
-                                        let row = ui
-                                            .selectable_label(
-                                                self.shell.folder.starts_with(&root),
-                                                format!("▣ {label}"),
-                                            )
-                                            .on_hover_text(label);
-                                        if row.clicked() {
-                                            self.shell.browse(root);
+                                Ok(drives) => {
+                                    for drive in drives {
+                                        let label = drive.root.display().to_string();
+                                        let selected = self.shell.folder.starts_with(&drive.root);
+                                        let resp = ui.horizontal(|ui| {
+                                            let ic = icon_button(
+                                                ui,
+                                                Glyph::Drive,
+                                                &label,
+                                                selected,
+                                                egui::vec2(24.0, 22.0),
+                                                p.selected,
+                                                p.tab_indicator,
+                                            );
+                                            let row = ui.selectable_label(selected, &label);
+                                            if drive.total_bytes > 0 {
+                                                let used = drive
+                                                    .total_bytes
+                                                    .saturating_sub(drive.free_bytes);
+                                                let frac = (used as f32 / drive.total_bytes as f32)
+                                                    .clamp(0.0, 1.0);
+                                                let free_gb =
+                                                    drive.free_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                                                let total_gb =
+                                                    drive.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                                                let (bar_rect, _) = ui.allocate_exact_size(
+                                                    egui::vec2(64.0, 8.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    bar_rect,
+                                                    1.0,
+                                                    p.background,
+                                                );
+                                                let fill_rect = egui::Rect::from_min_size(
+                                                    bar_rect.min,
+                                                    egui::vec2(bar_rect.width() * frac, bar_rect.height()),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    fill_rect,
+                                                    1.0,
+                                                    if frac > 0.9 {
+                                                        Color32::from_rgb(205, 95, 95)
+                                                    } else {
+                                                        p.accent
+                                                    },
+                                                );
+                                                ui.painter().rect_stroke(
+                                                    bar_rect,
+                                                    1.0,
+                                                    egui::Stroke::new(1.0, p.border),
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                ui.weak(format!("{free_gb:.0}/{total_gb:.0} GB"));
+                                            }
+                                            ic.clicked() || row.clicked()
+                                        });
+                                        if resp.inner {
+                                            self.shell.browse(drive.root);
                                         }
                                     }
                                 }
@@ -4286,6 +4901,12 @@ impl Probe {
                                         ));
                                     }
                                 }
+                                DocumentBody::Audio(session) => {
+                                    ui.label(format!("Tracks   {}", session.tracks.len()));
+                                }
+                                DocumentBody::Video(_) => {
+                                    ui.label("System media player fallback");
+                                }
                             }
                         } else if let Some(label) = LABELS.get(self.active) {
                             if let Ok(m) =
@@ -4336,7 +4957,8 @@ impl Probe {
             .frame(frame(p.workspace))
             .show(ui, |ui| {
                 if chrome {
-                    frame(p.docbar).show(ui, |ui| {
+                    let bar = egui::Frame::new().fill(p.docbar).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                         ui.horizontal_wrapped(|ui| {
                             let tabs = self.shell.tabs.clone();
                             for id in tabs {
@@ -4344,8 +4966,7 @@ impl Probe {
                                 let title = self.shell.title(id);
                                 let tile = egui::Frame::new()
                                     .fill(if active { p.workspace } else { p.docbar })
-                                    .stroke(egui::Stroke::new(1.0, p.border))
-                                    .inner_margin(egui::Margin::symmetric(4, 2))
+                                    .inner_margin(egui::Margin::symmetric(8, 5))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             if ui.selectable_label(active, title.as_str()).clicked()
@@ -4353,12 +4974,13 @@ impl Probe {
                                                 self.shell.activate(&mut self.active, id);
                                                 self.shell.properties = false;
                                             }
+                                            ui.add_space(4.0);
                                             if icon_button(
                                                 ui,
                                                 Glyph::Close,
                                                 &format!("Close {title}"),
                                                 false,
-                                                egui::vec2(17.0, 19.0),
+                                                egui::vec2(16.0, 16.0),
                                                 p.selected,
                                                 p.tab_indicator,
                                             )
@@ -4368,19 +4990,26 @@ impl Probe {
                                             }
                                         });
                                     });
+                                let r = tile.response.rect;
+                                ui.painter().line_segment(
+                                    [r.right_top(), r.right_bottom()],
+                                    egui::Stroke::new(1.0, p.border),
+                                );
                                 if active {
                                     ui.painter().line_segment(
-                                        [
-                                            tile.response.rect.left_top(),
-                                            tile.response.rect.right_top(),
-                                        ],
+                                        [r.left_top(), r.right_top()],
                                         egui::Stroke::new(2.0, p.tab_indicator),
                                     );
                                 }
                             }
                         });
                     });
-                    ui.add_space(4.0);
+                    let br = bar.response.rect;
+                    ui.painter().line_segment(
+                        [br.left_bottom(), br.right_bottom()],
+                        egui::Stroke::new(1.0, p.border),
+                    );
+                    ui.add_space(2.0);
                 }
                 let tabs = self.shell.tabs.clone();
                 if tabs.is_empty() {

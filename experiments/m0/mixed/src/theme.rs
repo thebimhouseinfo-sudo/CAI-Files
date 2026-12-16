@@ -162,6 +162,33 @@ impl Mode {
     }
 
     pub fn install(self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        {
+            for path in [
+                r"C:\Windows\Fonts\segoeui.ttf",
+                r"C:\Windows\Fonts\arial.ttf",
+            ] {
+                if let Ok(bytes) = std::fs::read(path) {
+                    let mut fonts = egui::FontDefinitions::default();
+                    fonts.font_data.insert(
+                        "windows_ui".to_owned(),
+                        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+                    );
+                    fonts
+                        .families
+                        .entry(egui::FontFamily::Proportional)
+                        .or_default()
+                        .insert(0, "windows_ui".to_owned());
+                    fonts
+                        .families
+                        .entry(egui::FontFamily::Monospace)
+                        .or_default()
+                        .push("windows_ui".to_owned());
+                    ctx.set_fonts(fonts);
+                    break;
+                }
+            }
+        }
         // Install both theme slots. set_visuals alone writes just the currently
         // active slot, which can differ after the first native input frame.
         for mode in [Self::Dark, Self::Light] {

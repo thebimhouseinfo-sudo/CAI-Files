@@ -78,6 +78,62 @@ pub(super) fn drive_roots() -> io::Result<Vec<PathBuf>> {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct DriveInfo {
+    pub root: PathBuf,
+    pub free_bytes: u64,
+    pub total_bytes: u64,
+}
+
+pub(super) fn drive_info() -> io::Result<Vec<DriveInfo>> {
+    let roots = drive_roots()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        use windows::core::PCWSTR;
+
+        Ok(roots
+            .into_iter()
+            .map(|root| {
+                let wide: Vec<u16> = root
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let mut free_to_caller = 0_u64;
+                let mut total = 0_u64;
+                let mut total_free = 0_u64;
+                let ok = unsafe {
+                    GetDiskFreeSpaceExW(
+                        PCWSTR::from_raw(wide.as_ptr()),
+                        Some(&mut free_to_caller),
+                        Some(&mut total),
+                        Some(&mut total_free),
+                    )
+                    .is_ok()
+                };
+                DriveInfo {
+                    root,
+                    free_bytes: if ok { free_to_caller } else { 0 },
+                    total_bytes: if ok { total } else { 0 },
+                }
+            })
+            .collect())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(roots
+            .into_iter()
+            .map(|root| DriveInfo {
+                root,
+                free_bytes: 0,
+                total_bytes: 0,
+            })
+            .collect())
+    }
+}
+
 pub(super) fn children(path: &Path) -> io::Result<Vec<Entry>> {
     if !path.is_absolute() {
         return Err(io::Error::new(
