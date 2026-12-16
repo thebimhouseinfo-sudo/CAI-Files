@@ -356,7 +356,7 @@ impl Markup {
         }
         if active
             && self.selected.is_some()
-            && !ui.ctx().wants_keyboard_input()
+            && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
         {
             self.delete_selected();
@@ -514,21 +514,27 @@ impl Markup {
                     let r = Rect::from_two_pos(p0, cur);
                     let preview_stroke = Stroke::new(1.5, self.default_color);
                     match active_tool {
-                        Tool::Frame => painter.rect_stroke(r, 0.0, preview_stroke, StrokeKind::Inside),
-                        Tool::Circle => painter.add(egui::Shape::ellipse_stroke(
-                            r.center(),
-                            r.size() * 0.5,
-                            preview_stroke,
-                        )),
+                        Tool::Frame => {
+                            painter.rect_stroke(r, 0.0, preview_stroke, StrokeKind::Inside);
+                        }
+                        Tool::Circle => {
+                            painter.add(egui::Shape::ellipse_stroke(
+                                r.center(),
+                                r.size() * 0.5,
+                                preview_stroke,
+                            ));
+                        }
                         Tool::Arrow | Tool::TextBox => {
                             painter.line_segment([p0, cur], preview_stroke);
                             draw_arrow_head(&painter, p0, cur, preview_stroke);
                         }
-                        Tool::Highlight => painter.rect_filled(
-                            r,
-                            0.0,
-                            Color32::from_rgba_unmultiplied(255, 218, 0, 82),
-                        ),
+                        Tool::Highlight => {
+                            painter.rect_filled(
+                                r,
+                                0.0,
+                                Color32::from_rgba_unmultiplied(255, 218, 0, 82),
+                            );
+                        }
                         Tool::Screenshot => {
                             painter.rect_filled(
                                 r,
