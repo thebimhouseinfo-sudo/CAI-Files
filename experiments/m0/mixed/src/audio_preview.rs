@@ -424,20 +424,7 @@ fn video_worker(path: PathBuf, state: Arc<Mutex<VideoState>>, rx: mpsc::Receiver
 
         let mut volume = 0.85_f32;
         let mut reader_pair = match open_reader() {
-            Ok((r, w, h)) => {
-                let dur = r
-                    .GetPresentationAttribute(
-                        MF_SOURCE_READER_MEDIASOURCE.0 as u32,
-                        &MF_PD_DURATION,
-                    )
-                    .ok()
-                    .and_then(|pv| u64::try_from(&pv).ok())
-                    .map(|ns100| ns100 as f64 / 10_000_000.0);
-                if let Ok(mut g) = state.lock() {
-                    g.duration_secs = dur;
-                }
-                Some((r, w, h))
-            }
+            Ok((r, w, h)) => Some((r, w, h)),
             Err(err) => {
                 if let Ok(mut g) = state.lock() {
                     g.playing = false;
@@ -449,8 +436,10 @@ fn video_worker(path: PathBuf, state: Arc<Mutex<VideoState>>, rx: mpsc::Receiver
 
         // Also play audio track in background if available.
         let audio_handle = rodio::OutputStream::try_default().ok();
+        let mut audio_dur: Option<f64> = None;
         let mut audio_sink: Option<rodio::Sink> = if let Some((_, handle)) = &audio_handle {
             decode_audio_mf(&path).ok().and_then(|samples| {
+                audio_dur = Some(samples.len() as f64 / (44100.0 * 2.0));
                 let s = rodio::Sink::try_new(handle).ok()?;
                 s.set_volume(volume);
                 s.append(rodio::buffer::SamplesBuffer::new(2, 44100, samples));
@@ -459,6 +448,9 @@ fn video_worker(path: PathBuf, state: Arc<Mutex<VideoState>>, rx: mpsc::Receiver
         } else {
             None
         };
+        if let (Some(d), Ok(mut g)) = (audio_dur, state.lock()) {
+            g.duration_secs = Some(d);
+        }
 
         let mut playing = reader_pair.is_some();
         let mut start_instant = Instant::now();

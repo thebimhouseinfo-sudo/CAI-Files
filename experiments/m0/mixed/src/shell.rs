@@ -2176,63 +2176,64 @@ impl Shell {
                 let mut folder_clicked = false;
                 let mut folder_double_clicked = false;
                 let mut label_resp = None;
-                let (toggle, header_response, _) = header
-                    .icon(|ui, openness, resp| {
-                        let rect = resp.rect;
-                        let c = rect.center();
-                        let stroke = ui.visuals().widgets.noninteractive.fg_stroke;
-                        let fill = if openness > 0.5 {
-                            Color32::from_rgb(235, 190, 90)
-                        } else {
-                            Color32::from_rgb(215, 170, 75)
-                        };
-                        let tab = egui::Rect::from_min_size(
-                            egui::pos2(c.x - 6.5, c.y - 5.5),
-                            egui::vec2(5.5, 2.5),
-                        );
-                        let body = egui::Rect::from_min_size(
-                            egui::pos2(c.x - 6.5, c.y - 3.5),
-                            egui::vec2(13.0, 9.0),
-                        );
-                        ui.painter().rect_filled(tab, 1.0, fill);
-                        ui.painter().rect_filled(body, 1.5, fill);
-                        ui.painter().rect_stroke(
-                            body,
-                            1.5,
-                            egui::Stroke::new(0.8, stroke.color),
-                            egui::StrokeKind::Inside,
-                        );
-                    })
-                    .show_header(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let label = ui.selectable_label(selected, entry.name.clone());
-                            folder_clicked |= label.clicked();
-                            folder_double_clicked |= label.double_clicked();
-                            if cfg!(windows) {
-                                label.dnd_set_drag_payload(vec![path.clone()]);
-                            }
-                            label_resp = Some(label);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let add = ui.menu_button("+", |ui| self.new_actions(ui, &path));
-                                add_clicked |= add.response.clicked();
-                            });
-                        });
-                    })
-                    .body(|ui| {
-                        self.tree(
-                            ui,
-                            &path,
-                            active,
-                            q,
-                            matches,
-                            depth + 1,
-                            visible,
-                            focused,
-                            drop_handled,
-                        )
+                let header_row = ui.horizontal(|ui| {
+                    ui.set_min_width(ui.available_width());
+                    let (icon_r, toggle) =
+                        ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                    let c = icon_r.center();
+                    let stroke = ui.visuals().widgets.noninteractive.fg_stroke;
+                    let fill = if header.is_open() {
+                        Color32::from_rgb(235, 190, 90)
+                    } else {
+                        Color32::from_rgb(215, 170, 75)
+                    };
+                    let tab = egui::Rect::from_min_size(
+                        egui::pos2(c.x - 6.5, c.y - 5.5),
+                        egui::vec2(5.5, 2.5),
+                    );
+                    let body = egui::Rect::from_min_size(
+                        egui::pos2(c.x - 6.5, c.y - 3.5),
+                        egui::vec2(13.0, 9.0),
+                    );
+                    ui.painter().rect_filled(tab, 1.0, fill);
+                    ui.painter().rect_filled(body, 1.5, fill);
+                    ui.painter().rect_stroke(
+                        body,
+                        1.5,
+                        egui::Stroke::new(0.8, stroke.color),
+                        egui::StrokeKind::Inside,
+                    );
+                    if toggle.clicked() {
+                        header.toggle(ui);
+                    }
+                    let label = ui.selectable_label(selected, entry.name.clone());
+                    folder_clicked |= label.clicked();
+                    folder_double_clicked |= label.double_clicked();
+                    if cfg!(windows) {
+                        label.dnd_set_drag_payload(vec![path.clone()]);
+                    }
+                    label_resp = Some(label);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let add = ui.menu_button("+", |ui| self.new_actions(ui, &path));
+                        add_clicked |= add.response.clicked();
                     });
-                let response = header_response.response;
+                    toggle
+                });
+                let toggle = header_row.inner;
+                let response = header_row.response;
+                header.show_body_indented(&response, ui, |ui| {
+                    self.tree(
+                        ui,
+                        &path,
+                        active,
+                        q,
+                        matches,
+                        depth + 1,
+                        visible,
+                        focused,
+                        drop_handled,
+                    )
+                });
                 self.handle_drop(ui, &response, &path, drop_handled);
                 if (toggle.clicked() || folder_clicked || response.clicked()) && !add_clicked {
                     self.selected_folder = Some(path.clone());
