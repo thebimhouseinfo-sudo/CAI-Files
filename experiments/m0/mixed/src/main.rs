@@ -1049,6 +1049,7 @@ fn show_raster(
     mut pan: egui::Vec2,
     turns: u8,
     right_pan: bool,
+    continuous_next_height: Option<f32>,
     markup: &mut markup::Markup,
     page: markup::Page,
     active: bool,
@@ -1103,13 +1104,18 @@ fn show_raster(
             } else {
                 pan.x += wheel.x;
                 let max_pan_y = ((extent.y * scale - available.y) * 0.5).max(0.0);
+                let min_pan_y = if let Some(next_h) = continuous_next_height {
+                    -((extent.y * scale + 12.0 + next_h - available.y) * 0.5).max(max_pan_y)
+                } else {
+                    -max_pan_y
+                };
                 let next_y = pan.y + wheel.y;
-                if wheel.y < -12.0 && pan.y <= -max_pan_y + 1.0 {
+                if wheel.y < -12.0 && next_y <= -(extent.y * scale * 0.5 + available.y * 0.5) {
                     page_step = Some(1);
                 } else if wheel.y > 12.0 && pan.y >= max_pan_y - 1.0 {
                     page_step = Some(-1);
                 } else {
-                    pan.y = next_y.clamp(-max_pan_y, max_pan_y);
+                    pan.y = next_y.clamp(min_pan_y, max_pan_y);
                 }
             }
             activate = true;
@@ -1121,9 +1127,15 @@ fn show_raster(
         pan += response.drag_motion();
         activate = true;
     }
-    let max_pan = ((extent * scale - available) * 0.5).max(egui::Vec2::ZERO);
-    pan.x = pan.x.clamp(-max_pan.x, max_pan.x);
-    pan.y = pan.y.clamp(-max_pan.y, max_pan.y);
+    let max_pan_x = ((extent.x * scale - available.x) * 0.5).max(0.0);
+    let max_pan_y = ((extent.y * scale - available.y) * 0.5).max(0.0);
+    let min_pan_y = if let Some(next_h) = continuous_next_height {
+        -((extent.y * scale + 12.0 + next_h - available.y) * 0.5).max(max_pan_y)
+    } else {
+        -max_pan_y
+    };
+    pan.x = pan.x.clamp(-max_pan_x, max_pan_x);
+    pan.y = pan.y.clamp(min_pan_y, max_pan_y);
     let image_rect = egui::Rect::from_min_size(
         viewport.center() - extent * (scale * 0.5) + pan,
         extent * scale,
@@ -1733,6 +1745,11 @@ impl Probe {
         } else {
             None
         };
+        let next_scaled_h = next_page.map(|(_, next_native)| {
+            let extent = raster_extent(primary.1, turns);
+            let fit_scale = raster_fit_scale(available, extent, fit);
+            raster_extent(next_native, turns).y * fit_scale * zoom
+        });
         let right_pan = self.shell.right_pan;
         let (activate, zoom, pan, page_step, captured, response) = show_raster(
             ui,
@@ -1743,6 +1760,7 @@ impl Probe {
             pan,
             turns,
             right_pan,
+            next_scaled_h,
             &mut self.shell.markup,
             page,
             self.active == index,

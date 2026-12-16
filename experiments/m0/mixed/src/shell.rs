@@ -686,6 +686,7 @@ impl DocxSession {
 enum RasterDestination {
     Open { new_tab: bool },
     Page { tab: usize, index: u32 },
+    Prefetch { tab: usize, index: u32 },
 }
 struct Document {
     path: PathBuf,
@@ -3113,10 +3114,29 @@ impl Shell {
             .filter(|&n| n < page.count)
     }
     pub(super) fn step_pdf_page(&mut self, ctx: &egui::Context, tab: usize, step: i32) {
-        if self.pending_raster.is_some() {
-            return;
-        }
         if let Some(index) = self.next_pdf_request(tab, step) {
+            if let (Some(tex), Some(page)) = (
+                self.pdf_page_cache.get(&(tab, index)).cloned(),
+                self.pdf_page(tab),
+            ) {
+                if let Some(doc) = self.documents.get_mut(&tab) {
+                    doc.body = DocumentBody::Raster(
+                        PreviewKind::Pdf,
+                        tex,
+                        Some(PdfPage {
+                            index,
+                            count: page.count,
+                        }),
+                    );
+                    if let Some(pan) = self.raster_pan.get_mut(&tab) {
+                        pan.y = 0.0;
+                    }
+                    return;
+                }
+            }
+            if self.pending_raster.is_some() {
+                return;
+            }
             if let Some(path) = self.documents.get(&tab).map(|doc| doc.path.clone()) {
                 self.start_raster(ctx, &path, PreviewKind::Pdf, RasterDestination::Page { tab, index });
                 if let Some(pan) = self.raster_pan.get_mut(&tab) {
@@ -3241,7 +3261,9 @@ impl Shell {
         self.preview_error = None;
         let index = match destination {
             RasterDestination::Open { .. } => 0,
-            RasterDestination::Page { index, .. } => index,
+            RasterDestination::Page { index, .. } | RasterDestination::Prefetch { index, .. } => {
+                index
+            }
         };
         let (tx, result) = mpsc::channel();
         let selected = path.to_owned();
@@ -3380,9 +3402,10 @@ impl Shell {
             _ => None,
         };
         // Validate the destination before allocating or mutating a view.
+        let is_prefetch = matches!(job.destination, RasterDestination::Prefetch { .. });
         let (id, index) = match job.destination {
             RasterDestination::Open { .. } => (self.next_document, 0),
-            RasterDestination::Page { tab, index }
+            RasterDestination::Page { tab, index } | RasterDestination::Prefetch { tab, index }
                 if *active == tab
                     && self
                         .documents
@@ -3391,7 +3414,7 @@ impl Shell {
             {
                 (tab, index)
             }
-            RasterDestination::Page { .. } => return,
+            RasterDestination::Page { .. } | RasterDestination::Prefetch { .. } => return,
         };
         let body = match rendered {
             Decoded::Workbook(workbook)
@@ -3461,6 +3484,9 @@ impl Shell {
             } else {
                 self.pdf_quality_failed.remove(&key);
             }
+        }
+        if is_prefetch {
+            return;
         }
         self.documents.insert(
             id,
@@ -3601,7 +3627,7 @@ impl Shell {
                     ctx,
                     &path,
                     PreviewKind::Pdf,
-                    RasterDestination::Page { tab, index: next },
+                    RasterDestination::Prefetch { tab, index: next },
                     super::pdf_preview::INITIAL_RENDER_WIDTH,
                 );
             }
