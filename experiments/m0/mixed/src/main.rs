@@ -1080,6 +1080,7 @@ fn show_raster(
     mut pan: egui::Vec2,
     turns: u8,
     left_pan: bool,
+    continuous_prev_height: Option<f32>,
     continuous_next_height: Option<f32>,
     markup: &mut markup::Markup,
     page: markup::Page,
@@ -1134,22 +1135,30 @@ fn show_raster(
                 pan.x += wheel.y;
             } else {
                 pan.x += wheel.x;
-                let max_pan_y = ((extent.y * scale - available.y) * 0.5).max(0.0);
-                let min_pan_y = if let Some(next_h) = continuous_next_height {
-                    -(extent.y * scale * 0.5 + 12.0 + next_h * 0.5).max(max_pan_y)
+                let base_max_pan_y = ((extent.y * scale - available.y) * 0.5).max(0.0);
+                let max_pan_y = if let Some(prev_h) = continuous_prev_height {
+                    (extent.y * scale * 0.5 + 12.0 + prev_h * 0.5).max(base_max_pan_y)
                 } else {
-                    -max_pan_y
+                    base_max_pan_y
+                };
+                let min_pan_y = if let Some(next_h) = continuous_next_height {
+                    -(extent.y * scale * 0.5 + 12.0 + next_h * 0.5).max(base_max_pan_y)
+                } else {
+                    -base_max_pan_y
                 };
                 let next_y = pan.y + wheel.y;
-                if let Some(_next_h) = continuous_next_height {
-                    let threshold_down = -(extent.y * scale * 0.5 + 6.0);
-                    if wheel.y < -1.0 && next_y <= threshold_down {
-                        page_step = Some(1);
-                    } else if wheel.y > 2.0 && pan.y >= max_pan_y - 1.0 {
-                        page_step = Some(-1);
-                    } else {
-                        pan.y = next_y.clamp(min_pan_y, max_pan_y);
-                    }
+                if continuous_next_height.is_some()
+                    && wheel.y < -0.5
+                    && next_y <= -(extent.y * scale * 0.5 + 6.0)
+                {
+                    pan.y = next_y;
+                    page_step = Some(1);
+                } else if continuous_prev_height.is_some()
+                    && wheel.y > 0.5
+                    && next_y >= (extent.y * scale * 0.5 + 6.0)
+                {
+                    pan.y = next_y;
+                    page_step = Some(-1);
                 } else {
                     pan.y = next_y.clamp(min_pan_y, max_pan_y);
                 }
@@ -1164,11 +1173,16 @@ fn show_raster(
         activate = true;
     }
     let max_pan_x = ((extent.x * scale - available.x) * 0.5).max(0.0);
-    let max_pan_y = ((extent.y * scale - available.y) * 0.5).max(0.0);
-    let min_pan_y = if let Some(next_h) = continuous_next_height {
-        -(extent.y * scale * 0.5 + 12.0 + next_h * 0.5).max(max_pan_y)
+    let base_max_pan_y = ((extent.y * scale - available.y) * 0.5).max(0.0);
+    let max_pan_y = if let Some(prev_h) = continuous_prev_height {
+        (extent.y * scale * 0.5 + 12.0 + prev_h * 0.5).max(base_max_pan_y)
     } else {
-        -max_pan_y
+        base_max_pan_y
+    };
+    let min_pan_y = if let Some(next_h) = continuous_next_height {
+        -(extent.y * scale * 0.5 + 12.0 + next_h * 0.5).max(base_max_pan_y)
+    } else {
+        -base_max_pan_y
     };
     pan.x = pan.x.clamp(-max_pan_x, max_pan_x);
     pan.y = pan.y.clamp(min_pan_y, max_pan_y);
@@ -1779,7 +1793,13 @@ impl Probe {
         }
         let page = self.shell.markup_page(index);
         let available = ui.available_size().max(egui::vec2(1.0, 1.0));
-        let next_page = if self.shell.pdf_continuous(index) {
+        let continuous = self.shell.pdf_continuous(index);
+        let prev_page = if continuous {
+            self.shell.pdf_prev_page_descriptor(ui.ctx(), index)
+        } else {
+            None
+        };
+        let next_page = if continuous {
             self.shell.pdf_next_page_descriptor(ui.ctx(), index)
         } else {
             None
@@ -1787,6 +1807,12 @@ impl Probe {
         let extent = raster_extent(primary.1, turns);
         let fit_scale = raster_fit_scale(available, extent, fit);
         let scale = fit_scale * zoom;
+        let prev_scaled_size = prev_page.map(|(_, prev_native)| {
+            let prev_extent = raster_extent(prev_native, turns);
+            let target_w = extent.x * scale;
+            let prev_scale = target_w / prev_extent.x.max(1.0);
+            prev_extent * prev_scale
+        });
         let next_scaled_size = next_page.map(|(_, next_native)| {
             let next_extent = raster_extent(next_native, turns);
             let target_w = extent.x * scale;
@@ -1803,13 +1829,25 @@ impl Probe {
             pan,
             turns,
             left_pan,
+            prev_scaled_size.map(|s| s.y),
             next_scaled_size.map(|s| s.y),
             &mut self.shell.markup,
             page,
             self.active == index,
         );
+        let primary_h = extent.y * scale;
+        let painter = ui.painter().with_clip_rect(response.rect);
+        if let (Some((prev_tex, _)), Some(prev_size)) = (prev_page, prev_scaled_size) {
+            let prev_rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    response.rect.center().x - prev_size.x * 0.5 + pan.x,
+                    response.rect.center().y - primary_h * 0.5 - 12.0 - prev_size.y + pan.y,
+                ),
+                prev_size,
+            );
+            paint_raster(&painter, prev_tex, prev_rect, turns, 255);
+        }
         if let (Some((next_tex, _)), Some(next_size)) = (next_page, next_scaled_size) {
-            let primary_h = extent.y * scale;
             let next_rect = egui::Rect::from_min_size(
                 egui::pos2(
                     response.rect.center().x - next_size.x * 0.5 + pan.x,
@@ -1817,7 +1855,6 @@ impl Probe {
                 ),
                 next_size,
             );
-            let painter = ui.painter().with_clip_rect(response.rect);
             paint_raster(&painter, next_tex, next_rect, turns, 255);
         }
         if let Some(captured_rect) = captured {
@@ -1828,6 +1865,17 @@ impl Probe {
         self.shell.set_raster_view(index, zoom, pan);
         if let Some(step) = page_step {
             self.shell.step_pdf_page(ui.ctx(), index, step);
+            if continuous {
+                let adj_y = if step > 0 {
+                    let h2 = next_scaled_size.map_or(primary_h, |s| s.y);
+                    pan.y + (primary_h + h2) * 0.5 + 12.0
+                } else {
+                    let h0 = prev_scaled_size.map_or(primary_h, |s| s.y);
+                    pan.y - (primary_h + h0) * 0.5 - 12.0
+                };
+                self.shell
+                    .set_raster_view(index, zoom, egui::vec2(pan.x, adj_y));
+            }
         }
         let required_width =
             pdf_render_target_width(primary.1, available, fit, zoom, turns, pixels_per_point);

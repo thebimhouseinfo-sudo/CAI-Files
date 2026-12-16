@@ -4639,6 +4639,32 @@ impl Shell {
     pub(super) fn pdf_continuous(&self, index: usize) -> bool {
         self.pdf_continuous.get(&index).copied().unwrap_or(true)
     }
+    pub(super) fn pdf_prev_page_descriptor(
+        &mut self,
+        ctx: &egui::Context,
+        tab: usize,
+    ) -> Option<(egui::TextureId, egui::Vec2)> {
+        let page = self.pdf_page(tab)?;
+        if page.index == 0 {
+            return None;
+        }
+        let prev = page.index - 1;
+        if let Some(tex) = self.pdf_page_cache.get(&(tab, prev)) {
+            return Some((tex.id(), tex.resolution_vec2()));
+        }
+        if self.pending_raster.is_none() {
+            if let Some(path) = self.documents.get(&tab).map(|d| d.path.clone()) {
+                let _ = self.start_raster_at_width(
+                    ctx,
+                    &path,
+                    PreviewKind::Pdf,
+                    RasterDestination::Prefetch { tab, index: prev },
+                    super::pdf_preview::INITIAL_RENDER_WIDTH,
+                );
+            }
+        }
+        None
+    }
     pub(super) fn pdf_next_page_descriptor(
         &mut self,
         ctx: &egui::Context,

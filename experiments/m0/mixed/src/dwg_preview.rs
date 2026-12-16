@@ -146,10 +146,16 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
             &HashSet::new(),
             &mut total_entities,
         );
-        // Project Model_Space into any Paper Space viewports using the viewport's camera.
+        // Project Model_Space into any active Paper Space viewports using the viewport's camera.
         for entity in doc.entities_in_block(&block_name) {
             if let EntityType::Viewport(vp) = entity {
-                if vp.id > 1 && vp.width > 0.0 && vp.height > 0.0 && !model_segments.is_empty() {
+                if vp.id > 1
+                    && vp.status != 0
+                    && !vp.common.invisible
+                    && vp.width > 0.0
+                    && vp.height > 0.0
+                    && !model_segments.is_empty()
+                {
                     let vp_frozen: HashSet<String> = vp
                         .frozen_layers
                         .iter()
@@ -355,6 +361,19 @@ fn find_layer<'a>(doc: &'a CadDocument, layer_name: &str) -> Option<&'a acadrust
         .or_else(|| doc.layers.iter().find(|l| l.name.eq_ignore_ascii_case(layer_name)))
 }
 
+fn is_layer_frozen(
+    doc: &CadDocument,
+    layer_name: &str,
+    extra_frozen: &HashSet<String>,
+) -> bool {
+    find_layer(doc, layer_name).is_some_and(|l| l.flags.frozen)
+        || extra_frozen.contains(&layer_name.to_ascii_lowercase())
+}
+
+fn is_layer_off(doc: &CadDocument, layer_name: &str) -> bool {
+    find_layer(doc, layer_name).is_some_and(|l| l.flags.off)
+}
+
 fn is_layer_hidden(doc: &CadDocument, layer_name: &str) -> bool {
     find_layer(doc, layer_name).is_some_and(|l| l.flags.off || l.flags.frozen)
 }
@@ -369,7 +388,7 @@ fn is_entity_hidden(
         return true;
     }
     let layer = effective_layer(&common.layer, parent_layer);
-    is_layer_hidden(doc, layer) || extra_frozen.contains(&layer.to_ascii_lowercase())
+    is_layer_frozen(doc, layer, extra_frozen) || is_layer_off(doc, layer)
 }
 
 fn resolve_entity_color(
@@ -624,7 +643,17 @@ fn collect_entity(
     if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
         return;
     }
-    if is_entity_hidden(doc, entity.common(), parent_layer, extra_frozen) {
+    if entity.common().invisible {
+        return;
+    }
+    if let EntityType::Insert(ins) = entity {
+        let ins_layer = effective_layer(&ins.common.layer, parent_layer);
+        // AutoCAD rule: a FROZEN layer hides the entire INSERT; an OFF layer only hides
+        // child entities on layer "0" (which inherit ins_layer), NOT children on other ON layers.
+        if is_layer_frozen(doc, ins_layer, extra_frozen) {
+            return;
+        }
+    } else if is_entity_hidden(doc, entity.common(), parent_layer, extra_frozen) {
         return;
     }
     match entity {
@@ -820,8 +849,8 @@ fn collect_entity(
             }
             let color = resolve_entity_color(doc, &h.common, parent_layer);
             let dash = resolve_dash_world(doc, &h.common);
-            let mut poly_pts: Vec<[f64; 2]> = Vec::new();
             for path in &h.paths {
+                let mut poly_pts: Vec<[f64; 2]> = Vec::new();
                 for edge in &path.edges {
                     match edge {
                         acadrust::entities::BoundaryEdge::Line(l) => {
@@ -857,12 +886,39 @@ fn collect_entity(
                                 prev = cur;
                             }
                         }
+                        acadrust::entities::BoundaryEdge::Polyline(poly) => {
+                            if poly.vertices.len() >= 2 {
+                                for v in &poly.vertices {
+                                    poly_pts.push([v.x, v.y]);
+                                }
+                                for w in poly.vertices.windows(2) {
+                                    push_seg(
+                                        space,
+                                        xf.apply(w[0].x, w[0].y),
+                                        xf.apply(w[1].x, w[1].y),
+                                        color,
+                                        dash,
+                                    );
+                                }
+                                if poly.is_closed {
+                                    let f = poly.vertices[0];
+                                    let l = poly.vertices[poly.vertices.len() - 1];
+                                    push_seg(
+                                        space,
+                                        xf.apply(l.x, l.y),
+                                        xf.apply(f.x, f.y),
+                                        color,
+                                        dash,
+                                    );
+                                }
+                            }
+                        }
                         _ => (),
                     }
                 }
-            }
-            if poly_pts.len() >= 3 {
-                emit_hatch_fill(&poly_pts, h, xf, color, space);
+                if poly_pts.len() >= 3 {
+                    emit_hatch_fill(&poly_pts, h, xf, color, space);
+                }
             }
         }
         EntityType::Wipeout(w) => {
