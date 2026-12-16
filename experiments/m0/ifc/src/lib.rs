@@ -36,11 +36,18 @@ pub struct IfcMesh {
     pub indices: Vec<u32>,
 }
 
+pub struct IfcGridLine {
+    pub tag: String,
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+}
+
 pub struct IfcGeometry {
     pub meshes: Vec<IfcMesh>,
     // An occurrence can own several parts, e.g. styled geometry. Consumers use the
     // owning entity, not a shared triangle-buffer index, for pick/hide operations.
     pub mesh_parts_by_entity: BTreeMap<u32, Vec<usize>>,
+    pub grid_lines: Vec<IfcGridLine>,
 }
 
 pub fn load_geometry(source: &[u8]) -> Result<IfcGeometry, LoadError> {
@@ -52,6 +59,7 @@ pub fn load_geometry(source: &[u8]) -> Result<IfcGeometry, LoadError> {
     let mut geometry = IfcGeometry {
         meshes: Vec::new(),
         mesh_parts_by_entity: BTreeMap::new(),
+        grid_lines: parse_ifc_grid_lines(source),
     };
     let mut total_vertices = 0_usize;
     for mesh in result.meshes {
@@ -91,6 +99,218 @@ pub fn load_geometry(source: &[u8]) -> Result<IfcGeometry, LoadError> {
         return Err(LoadError::NoGeometry);
     }
     Ok(geometry)
+}
+
+fn parse_step_entities(text: &str) -> BTreeMap<u32, (String, String)> {
+    let mut map = BTreeMap::new();
+    let mut i = 0;
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            let start = i;
+            i += 1;
+            let id_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i > id_start {
+                if let Ok(id) = text[id_start..i].parse::<u32>() {
+                    while i < bytes.len() && bytes[i] != b';' {
+                        if bytes[i] == b'\'' {
+                            i += 1;
+                            while i < bytes.len() && bytes[i] != b'\'' {
+                                i += 1;
+                            }
+                        }
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        let stmt = &text[start..i];
+                        if let Some(eq) = stmt.find('=') {
+                            let rhs = stmt[eq + 1..].trim();
+                            if let Some(paren) = rhs.find('(') {
+                                let kind = rhs[..paren].trim().to_ascii_uppercase();
+                                let args = rhs[paren + 1..].trim_end_matches(')').trim();
+                                map.insert(id, (kind, args.to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    map
+}
+
+fn split_step_args(args: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0_i32;
+    let mut in_str = false;
+    let mut start = 0;
+    let bytes = args.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => in_str = !in_str,
+            b'(' if !in_str => depth += 1,
+            b')' if !in_str => depth -= 1,
+            b',' if !in_str && depth == 0 => {
+                out.push(args[start..i].trim());
+                start = i + 1;
+            }
+            _ => (),
+        }
+        i += 1;
+    }
+    if start < args.len() {
+        out.push(args[start..].trim());
+    }
+    out
+}
+
+fn parse_ref(s: &str) -> Option<u32> {
+    s.trim().strip_prefix('#')?.parse::<u32>().ok()
+}
+
+fn parse_ref_list(s: &str) -> Vec<u32> {
+    let inner = s.trim().trim_start_matches('(').trim_end_matches(')');
+    inner.split(',').filter_map(parse_ref).collect()
+}
+
+fn parse_point(entities: &BTreeMap<u32, (String, String)>, id: u32) -> Option<[f64; 3]> {
+    let (kind, args) = entities.get(&id)?;
+    if kind != "IFCCARTESIANPOINT" {
+        return None;
+    }
+    let inner = args.trim().trim_start_matches('(').trim_end_matches(')');
+    let mut coords = [0.0_f64; 3];
+    for (idx, part) in inner.split(',').take(3).enumerate() {
+        coords[idx] = part.trim().parse::<f64>().ok()?;
+    }
+    Some(coords)
+}
+
+fn resolve_placement_offset(
+    entities: &BTreeMap<u32, (String, String)>,
+    id: u32,
+    depth: usize,
+) -> [f64; 3] {
+    if depth > 16 {
+        return [0.0; 3];
+    }
+    let Some((kind, args)) = entities.get(&id) else {
+        return [0.0; 3];
+    };
+    if kind != "IFCLOCALPLACEMENT" {
+        return [0.0; 3];
+    }
+    let parts = split_step_args(args);
+    let parent = parts
+        .first()
+        .and_then(|s| parse_ref(s))
+        .map(|pid| resolve_placement_offset(entities, pid, depth + 1))
+        .unwrap_or([0.0; 3]);
+    let local = parts
+        .get(1)
+        .and_then(|s| parse_ref(s))
+        .and_then(|aid| entities.get(&aid))
+        .and_then(|(k, a)| {
+            if k == "IFCAXIS2PLACEMENT3D" || k == "IFCAXIS2PLACEMENT2D" {
+                split_step_args(a)
+                    .first()
+                    .and_then(|p| parse_ref(p))
+                    .and_then(|pid| parse_point(entities, pid))
+            } else {
+                None
+            }
+        })
+        .unwrap_or([0.0; 3]);
+    [
+        parent[0] + local[0],
+        parent[1] + local[1],
+        parent[2] + local[2],
+    ]
+}
+
+fn parse_ifc_grid_lines(source: &[u8]) -> Vec<IfcGridLine> {
+    let Ok(text) = std::str::from_utf8(source) else {
+        return Vec::new();
+    };
+    let entities = parse_step_entities(text);
+    let mut unit_scale = 1.0_f64;
+    for (kind, args) in entities.values() {
+        if kind == "IFCSIUNIT" && args.contains(".LENGTHUNIT.") && args.contains(".METRE.") {
+            if args.contains(".MILLI.") {
+                unit_scale = 0.001;
+            } else if args.contains(".CENTI.") {
+                unit_scale = 0.01;
+            }
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for (kind, args) in entities.values() {
+        if kind != "IFCGRID" {
+            continue;
+        }
+        let parts = split_step_args(args);
+        let offset = parts
+            .get(5)
+            .and_then(|s| parse_ref(s))
+            .map(|pid| resolve_placement_offset(&entities, pid, 0))
+            .unwrap_or([0.0; 3]);
+        for axes_idx in [7_usize, 8, 9] {
+            let Some(axes_arg) = parts.get(axes_idx) else {
+                continue;
+            };
+            for axis_id in parse_ref_list(axes_arg) {
+                let Some((akind, aargs)) = entities.get(&axis_id) else {
+                    continue;
+                };
+                if akind != "IFCGRIDAXIS" {
+                    continue;
+                }
+                let ap = split_step_args(aargs);
+                let tag = ap
+                    .first()
+                    .map(|s| s.trim().trim_matches('\'').to_owned())
+                    .unwrap_or_default();
+                let Some(curve_id) = ap.get(1).and_then(|s| parse_ref(s)) else {
+                    continue;
+                };
+                let Some((ckind, cargs)) = entities.get(&curve_id) else {
+                    continue;
+                };
+                let mut pts = Vec::new();
+                if ckind == "IFCPOLYLINE" {
+                    for pid in parse_ref_list(cargs) {
+                        if let Some(p) = parse_point(&entities, pid) {
+                            pts.push(p);
+                        }
+                    }
+                }
+                if pts.len() >= 2 {
+                    let a = pts[0];
+                    let b = pts[pts.len() - 1];
+                    out.push(IfcGridLine {
+                        tag,
+                        start: [
+                            ((offset[0] + a[0]) * unit_scale) as f32,
+                            ((offset[1] + a[1]) * unit_scale) as f32,
+                            ((offset[2] + a[2]) * unit_scale) as f32,
+                        ],
+                        end: [
+                            ((offset[0] + b[0]) * unit_scale) as f32,
+                            ((offset[1] + b[1]) * unit_scale) as f32,
+                            ((offset[2] + b[2]) * unit_scale) as f32,
+                        ],
+                    });
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

@@ -1667,6 +1667,46 @@ impl Shell {
             ui.close();
         }
         copy_path_action(ui, path);
+        let zip_targets: Vec<PathBuf> = targets
+            .iter()
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            })
+            .cloned()
+            .collect();
+        if !zip_targets.is_empty() {
+            let extract_label = if zip_targets.len() > 1 {
+                format!("Extract {} ZIPs to folders", zip_targets.len())
+            } else {
+                "Extract to folder".to_owned()
+            };
+            if ui.button(extract_label).clicked() {
+                let mut ok_count = 0_usize;
+                let mut err_msg = None;
+                for zp in &zip_targets {
+                    let dest_dir = zp.with_extension("");
+                    match extract_zip_to_dir(zp, &dest_dir) {
+                        Ok(()) => ok_count += 1,
+                        Err(e) => {
+                            err_msg = Some(e);
+                            break;
+                        }
+                    }
+                }
+                if let Some(err) = err_msg {
+                    self.operation_notice = Some(format!("Extract failed: {err}"));
+                } else {
+                    self.operation_notice =
+                        Some(format!("Extracted {ok_count} archive(s) to folder(s)."));
+                    if let Some(parent) = path.parent() {
+                        self.folder_rows.remove(parent);
+                    }
+                }
+                ui.close();
+            }
+        }
         ui.separator();
         let delete_blocked = targets.iter().any(|source| self.path_is_protected(source));
         let can_delete = cfg!(windows)
@@ -2123,7 +2163,7 @@ impl Shell {
                 let selected = self.selected_folder.as_deref() == Some(path.as_path());
                 let expand_for_search =
                     matches.is_some_and(|matches| matches.expanded.contains(&path));
-                let id = ui.make_persistent_id((self.tree_epoch, &path));
+                let id = egui::Id::new((self.tree_epoch, &path));
                 let mut header = egui::collapsing_header::CollapsingState::load_with_default_open(
                     ui.ctx(),
                     id,
@@ -2137,6 +2177,32 @@ impl Shell {
                 let mut folder_double_clicked = false;
                 let mut label_resp = None;
                 let (toggle, header_response, _) = header
+                    .icon(|ui, openness, resp| {
+                        let rect = resp.rect;
+                        let c = rect.center();
+                        let stroke = ui.visuals().widgets.noninteractive.fg_stroke;
+                        let fill = if openness > 0.5 {
+                            Color32::from_rgb(235, 190, 90)
+                        } else {
+                            Color32::from_rgb(215, 170, 75)
+                        };
+                        let tab = egui::Rect::from_min_size(
+                            egui::pos2(c.x - 6.5, c.y - 5.5),
+                            egui::vec2(5.5, 2.5),
+                        );
+                        let body = egui::Rect::from_min_size(
+                            egui::pos2(c.x - 6.5, c.y - 3.5),
+                            egui::vec2(13.0, 9.0),
+                        );
+                        ui.painter().rect_filled(tab, 1.0, fill);
+                        ui.painter().rect_filled(body, 1.5, fill);
+                        ui.painter().rect_stroke(
+                            body,
+                            1.5,
+                            egui::Stroke::new(0.8, stroke.color),
+                            egui::StrokeKind::Inside,
+                        );
+                    })
                     .show_header(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
@@ -3238,7 +3304,11 @@ impl Shell {
             }
         }
         for (pos, h, wrap_w, rot, text, color) in &space.texts {
-            let px_h = (*h * fit_scale).clamp(9.5, 18.0);
+            let px_h = *h * scale;
+            if px_h < 3.0 {
+                continue;
+            }
+            let px_h = px_h.clamp(3.0, 48.0);
             let sp = to_screen(*pos);
             if !rect.expand(220.0).contains(sp) {
                 continue;
@@ -3246,7 +3316,7 @@ impl Shell {
             let c = map_color(*color);
             let font = egui::FontId::proportional(px_h);
             let galley = if *wrap_w > 0.0 {
-                let wrap_px = (*wrap_w * scale).max(60.0);
+                let wrap_px = (*wrap_w * scale).max(16.0);
                 painter.layout(text.clone(), font, c, wrap_px)
             } else {
                 painter.layout_no_wrap(text.clone(), font, c)
@@ -3310,12 +3380,38 @@ impl Shell {
                                 egui::Sense::hover(),
                             );
                             ui.painter().rect_filled(badge_rect, 8.0, p.accent);
-                            ui.painter().text(
-                                badge_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                "♪",
-                                egui::FontId::proportional(22.0),
-                                Color32::WHITE,
+                            let bc = badge_rect.center();
+                            let note_c = Color32::WHITE;
+                            ui.painter().circle_filled(
+                                egui::pos2(bc.x - 4.0, bc.y + 5.0),
+                                3.8,
+                                note_c,
+                            );
+                            ui.painter().circle_filled(
+                                egui::pos2(bc.x + 5.0, bc.y + 3.5),
+                                3.8,
+                                note_c,
+                            );
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(bc.x - 0.8, bc.y + 5.0),
+                                    egui::pos2(bc.x - 0.8, bc.y - 8.0),
+                                ],
+                                egui::Stroke::new(2.0, note_c),
+                            );
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(bc.x + 8.2, bc.y + 3.5),
+                                    egui::pos2(bc.x + 8.2, bc.y - 9.5),
+                                ],
+                                egui::Stroke::new(2.0, note_c),
+                            );
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(bc.x - 0.8, bc.y - 8.0),
+                                    egui::pos2(bc.x + 8.2, bc.y - 9.5),
+                                ],
+                                egui::Stroke::new(3.0, note_c),
                             );
                             ui.add_space(8.0);
                             ui.vertical(|ui| {
@@ -3343,6 +3439,29 @@ impl Shell {
                                 );
                             });
                         });
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            let dur = state.duration_secs.unwrap_or(0.0).max(0.0);
+                            let frac = if dur > 0.01 {
+                                (state.elapsed_secs / dur).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let time_text = if dur > 0.01 {
+                                format!(
+                                    "{} / {}",
+                                    format_mmss(state.elapsed_secs),
+                                    format_mmss(dur)
+                                )
+                            } else {
+                                format_mmss(state.elapsed_secs)
+                            };
+                            ui.add(
+                                egui::ProgressBar::new(frac)
+                                    .desired_width((ui.available_width() - 90.0).max(80.0)),
+                            );
+                            ui.label(RichText::new(time_text).size(11.5).color(p.secondary));
+                        });
                         if let Some(err) = &state.error {
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
@@ -3358,7 +3477,7 @@ impl Shell {
                                 }
                             });
                         }
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             if ui
                                 .add_enabled(state.current > 0, egui::Button::new("Prev"))
@@ -3374,6 +3493,10 @@ impl Shell {
                             .fill(p.accent);
                             if ui.add(play_btn).clicked() {
                                 session.toggle_pause();
+                                interacted = true;
+                            }
+                            if ui.button("Stop").clicked() {
+                                session.stop();
                                 interacted = true;
                             }
                             if ui
@@ -3432,17 +3555,50 @@ impl Shell {
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_else(|| track.display().to_string());
                         let is_curr = i == state.current;
-                        let badge = if is_curr && state.playing {
-                            "▶ "
-                        } else if is_curr {
-                            "❚❚ "
-                        } else {
-                            ""
-                        };
-                        if ui
-                            .selectable_label(is_curr, format!("{badge}{}. {name}", i + 1))
-                            .clicked()
-                        {
+                        let clicked = ui
+                            .horizontal(|ui| {
+                                let (icon_r, _) = ui.allocate_exact_size(
+                                    egui::vec2(16.0, 16.0),
+                                    egui::Sense::hover(),
+                                );
+                                let ic = icon_r.center();
+                                let col = if is_curr { p.accent } else { p.secondary };
+                                if is_curr && state.playing {
+                                    ui.painter().add(egui::Shape::convex_polygon(
+                                        vec![
+                                            egui::pos2(ic.x - 3.5, ic.y - 4.5),
+                                            egui::pos2(ic.x - 3.5, ic.y + 4.5),
+                                            egui::pos2(ic.x + 4.5, ic.y),
+                                        ],
+                                        col,
+                                        egui::Stroke::NONE,
+                                    ));
+                                } else {
+                                    ui.painter().circle_filled(
+                                        egui::pos2(ic.x - 2.0, ic.y + 3.0),
+                                        2.3,
+                                        col,
+                                    );
+                                    ui.painter().line_segment(
+                                        [
+                                            egui::pos2(ic.x + 0.2, ic.y + 3.0),
+                                            egui::pos2(ic.x + 0.2, ic.y - 4.5),
+                                        ],
+                                        egui::Stroke::new(1.5, col),
+                                    );
+                                    ui.painter().line_segment(
+                                        [
+                                            egui::pos2(ic.x + 0.2, ic.y - 4.5),
+                                            egui::pos2(ic.x + 4.2, ic.y - 3.0),
+                                        ],
+                                        egui::Stroke::new(1.8, col),
+                                    );
+                                }
+                                ui.selectable_label(is_curr, format!("{}. {name}", i + 1))
+                                    .clicked()
+                            })
+                            .inner;
+                        if clicked {
                             session.play_index(i);
                             interacted = true;
                         }
@@ -3529,20 +3685,56 @@ impl Shell {
                             session.toggle_pause();
                             interacted = true;
                         }
+                        if ui.button("Stop").clicked() {
+                            session.stop();
+                            interacted = true;
+                        }
                         if ui.button("Restart").clicked() {
                             session.restart();
                             interacted = true;
                         }
-                        ui.label(
-                            RichText::new(format!("{:.1}s", state.position_secs))
-                                .size(12.0)
-                                .color(p.secondary),
+                        let dur = state.duration_secs.unwrap_or(0.0).max(0.0);
+                        let frac = if dur > 0.01 {
+                            (state.position_secs / dur).clamp(0.0, 1.0) as f32
+                        } else {
+                            0.0
+                        };
+                        let time_str = if dur > 0.01 {
+                            format!(
+                                "{} / {}",
+                                format_mmss(state.position_secs as f32),
+                                format_mmss(dur as f32)
+                            )
+                        } else {
+                            format_mmss(state.position_secs as f32)
+                        };
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .desired_width((ui.available_width() - 290.0).max(70.0)),
                         );
+                        ui.label(RichText::new(time_str).size(11.5).color(p.secondary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Open in System Player").clicked() {
+                            if ui.button("System Player").clicked() {
                                 let _ = folder_tree::open_associated(&path);
                                 interacted = true;
                             }
+                            let mut vol = state.volume;
+                            ui.label(
+                                RichText::new(format!("{:.0}%", vol * 100.0))
+                                    .size(11.5)
+                                    .color(p.secondary),
+                            );
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut vol, 0.0..=1.5)
+                                        .show_value(false),
+                                )
+                                .changed()
+                            {
+                                session.set_volume(vol);
+                                interacted = true;
+                            }
+                            ui.label(RichText::new("Vol").size(11.5).color(p.secondary));
                         });
                     });
                 });
@@ -4316,6 +4508,13 @@ impl Shell {
         };
         if ui.button(mode_label).clicked() {
             self.left_pan = !self.left_pan;
+            if self.left_pan {
+                if self.markup.tool == Some(super::markup::Tool::Select) {
+                    self.markup.tool = None;
+                }
+            } else {
+                self.markup.tool = Some(super::markup::Tool::Select);
+            }
             ui.close();
         }
     }
@@ -4343,6 +4542,7 @@ impl Shell {
         let raw = self.text(index)?;
         let mut out = String::with_capacity(raw.len());
         let mut in_tag = false;
+        let mut tag_buf = String::new();
         let mut skip_block = false;
         let lower = raw.to_ascii_lowercase();
         let bytes = raw.as_bytes();
@@ -4351,9 +4551,11 @@ impl Shell {
             if !in_tag && lower[i..].starts_with("<script") {
                 skip_block = true;
                 in_tag = true;
+                tag_buf.clear();
             } else if !in_tag && lower[i..].starts_with("<style") {
                 skip_block = true;
                 in_tag = true;
+                tag_buf.clear();
             } else if skip_block && lower[i..].starts_with("</script>") {
                 skip_block = false;
                 i += 9;
@@ -4366,13 +4568,47 @@ impl Shell {
             let ch = raw[i..].chars().next()?;
             if ch == '<' {
                 in_tag = true;
+                tag_buf.clear();
             } else if ch == '>' {
                 in_tag = false;
-                if !skip_block && !out.ends_with('\n') {
-                    out.push(' ');
+                if !skip_block {
+                    let t = tag_buf.trim().to_ascii_lowercase();
+                    let name = t.split_whitespace().next().unwrap_or("");
+                    match name {
+                        "br" | "br/" | "hr" | "hr/" => out.push('\n'),
+                        "li" => {
+                            if !out.ends_with('\n') {
+                                out.push('\n');
+                            }
+                            out.push_str("  - ");
+                        }
+                        "p" | "div" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                        | "/p" | "/div" | "/tr" | "/li" | "/h1" | "/h2" | "/h3" | "/h4"
+                        | "/h5" | "/h6" => {
+                            if !out.ends_with('\n') {
+                                out.push('\n');
+                            }
+                        }
+                        "td" | "th" => out.push('\t'),
+                        _ => {
+                            if !out.ends_with(' ') && !out.ends_with('\n') {
+                                out.push(' ');
+                            }
+                        }
+                    }
                 }
-            } else if !in_tag && !skip_block {
-                out.push(ch);
+            } else if in_tag {
+                if tag_buf.len() < 32 {
+                    tag_buf.push(ch);
+                }
+            } else if !skip_block {
+                if ch == '\r' || ch == '\n' {
+                    if !out.ends_with(' ') && !out.ends_with('\n') {
+                        out.push(' ');
+                    }
+                } else {
+                    out.push(ch);
+                }
             }
             i += ch.len_utf8();
         }
@@ -4381,8 +4617,9 @@ impl Shell {
             .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
-            .replace("&quot;", "\"");
-        Some(cleaned)
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'");
+        Some(cleaned.trim().to_owned())
     }
     pub(super) fn capture_raster_region(
         &mut self,
@@ -4605,6 +4842,13 @@ impl Shell {
             .clicked()
         {
             self.left_pan = !self.left_pan;
+            if self.left_pan {
+                if self.markup.tool == Some(super::markup::Tool::Select) {
+                    self.markup.tool = None;
+                }
+            } else {
+                self.markup.tool = Some(super::markup::Tool::Select);
+            }
         }
     }
     fn open(&mut self, active: &mut usize, index: usize, new_tab: bool) {
@@ -4748,22 +4992,21 @@ impl Probe {
                             ui.set_min_height(46.0);
                             ui.horizontal(|ui| {
                                 if self.shell.view_ribbon {
-                                    for (i, (glyph, label)) in [
-                                        (Glyph::Single, "Single View"),
-                                        (Glyph::Vertical, "Tile Vertical"),
-                                        (Glyph::Horizontal, "Tile Horizontal"),
-                                    ]
-                                    .into_iter()
-                                    .enumerate()
-                                    {
-                                        ui.vertical(|ui| {
-                                            ui.set_min_width(84.0);
+                                    ribbon_group(ui, "LAYOUT", p, |ui| {
+                                        for (i, (glyph, label)) in [
+                                            (Glyph::Single, "Single View"),
+                                            (Glyph::Vertical, "Tile Vertical"),
+                                            (Glyph::Horizontal, "Tile Horizontal"),
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
+                                        {
                                             if icon_button(
                                                 ui,
                                                 glyph,
                                                 label,
                                                 self.mode == i,
-                                                egui::vec2(28.0, 21.0),
+                                                egui::vec2(26.0, 24.0),
                                                 p.selected,
                                                 p.tab_indicator,
                                             )
@@ -4771,12 +5014,8 @@ impl Probe {
                                             {
                                                 self.mode = i;
                                             }
-                                            if ui.selectable_label(self.mode == i, label).clicked()
-                                            {
-                                                self.mode = i;
-                                            }
-                                        });
-                                    }
+                                        }
+                                    });
                                     if self.raster_descriptor(self.active).is_some() {
                                         ui.separator();
                                         self.shell.zoom_controls(ui, self.active);
@@ -4797,6 +5036,11 @@ impl Probe {
                                                 ui.separator();
                                                 let page = self.shell.markup_page(self.active);
                                                 self.shell.markup.controls(ui, page);
+                                                if self.shell.markup.tool
+                                                    == Some(super::markup::Tool::Select)
+                                                {
+                                                    self.shell.left_pan = false;
+                                                }
                                             }
                                         }
                                         1 => {
@@ -5005,6 +5249,11 @@ impl Probe {
                                                 ui.separator();
                                                 let page = self.shell.markup_page(self.active);
                                                 self.shell.markup.controls(ui, page);
+                                                if self.shell.markup.tool
+                                                    == Some(super::markup::Tool::Select)
+                                                {
+                                                    self.shell.left_pan = false;
+                                                }
                                             }
                                         }
                                         _ if self.shell.has_workbook(self.active) => {
@@ -5431,7 +5680,7 @@ impl Probe {
                                         self.shell.folder_rows.entry(sub.clone()).or_insert_with(
                                             || folder_tree::children(&sub).map_err(|e| e.to_string()),
                                         );
-                                        let id = ui.make_persistent_id((self.shell.tree_epoch, &sub));
+                                        let id = egui::Id::new((self.shell.tree_epoch, &sub));
                                         let mut state =
                                             egui::collapsing_header::CollapsingState::load_with_default_open(
                                                 ui.ctx(),
@@ -5514,6 +5763,30 @@ impl Probe {
                         let mut visible = Vec::new();
                         let mut focused = None;
                         if self.shell.at_home {
+                            let user_folders = standard_user_folders();
+                            if !user_folders.is_empty() {
+                                ui.weak("Quick Access");
+                                for (label, udir) in user_folders {
+                                    let selected = self.shell.folder == udir;
+                                    let resp = ui.horizontal(|ui| {
+                                        let ic = icon_button(
+                                            ui,
+                                            Glyph::Explorer,
+                                            &label,
+                                            selected,
+                                            egui::vec2(24.0, 22.0),
+                                            p.selected,
+                                            p.tab_indicator,
+                                        );
+                                        let row = ui.selectable_label(selected, &label);
+                                        ic.clicked() || row.clicked()
+                                    });
+                                    if resp.inner {
+                                        self.shell.browse(udir);
+                                    }
+                                }
+                                ui.separator();
+                            }
                             match folder_tree::drive_info() {
                                 Ok(drives) if drives.is_empty() => {
                                     ui.weak("No mounted drives.");
@@ -6052,6 +6325,51 @@ impl Probe {
                 }
             });
     }
+}
+
+fn format_mmss(secs: f32) -> String {
+    let total = secs.max(0.0).round() as u64;
+    format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+fn standard_user_folders() -> Vec<(String, PathBuf)> {
+    let base = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    let Some(home) = base else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for name in ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"] {
+        let p = home.join(name);
+        if p.is_dir() {
+            out.push((name.to_owned(), p));
+        }
+    }
+    out
+}
+
+fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let out_path = dest_dir.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut out_file = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

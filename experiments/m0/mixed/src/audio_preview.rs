@@ -40,6 +40,8 @@ pub(super) struct AudioState {
     pub playing: bool,
     pub loop_playlist: bool,
     pub volume: f32,
+    pub elapsed_secs: f32,
+    pub duration_secs: Option<f32>,
     pub error: Option<String>,
 }
 
@@ -66,6 +68,8 @@ impl AudioSession {
             playing: true,
             loop_playlist: false,
             volume: 0.85,
+            elapsed_secs: 0.0,
+            duration_secs: None,
             error: None,
         }));
         let (tx, rx) = mpsc::channel::<AudioCmd>();
@@ -83,6 +87,10 @@ impl AudioSession {
 
     pub fn toggle_pause(&self) {
         let _ = self.tx.send(AudioCmd::TogglePause);
+    }
+
+    pub fn stop(&self) {
+        let _ = self.tx.send(AudioCmd::Stop);
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -107,6 +115,8 @@ impl AudioSession {
             playing: false,
             loop_playlist: false,
             volume: 0.85,
+            elapsed_secs: 0.0,
+            duration_secs: None,
             error: None,
         })
     }
@@ -122,49 +132,54 @@ fn load_into_sink(
     path: &Path,
     handle: &rodio::OutputStreamHandle,
     volume: f32,
-) -> Result<rodio::Sink, String> {
+) -> Result<(rodio::Sink, Option<f32>), String> {
+    use rodio::Source;
     let meta_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let rodio_res: Result<rodio::Sink, String> = if meta_len > 0 && meta_len <= 128 * 1024 * 1024 {
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            rodio::Decoder::new(Cursor::new(bytes))
-        }));
-        match attempt {
-            Ok(Ok(source)) => {
-                let sink = rodio::Sink::try_new(handle).map_err(|e| e.to_string())?;
-                sink.set_volume(volume);
-                sink.append(source);
-                Ok(sink)
+    let rodio_res: Result<(rodio::Sink, Option<f32>), String> =
+        if meta_len > 0 && meta_len <= 128 * 1024 * 1024 {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                rodio::Decoder::new(Cursor::new(bytes))
+            }));
+            match attempt {
+                Ok(Ok(source)) => {
+                    let dur = source.total_duration().map(|d| d.as_secs_f32());
+                    let sink = rodio::Sink::try_new(handle).map_err(|e| e.to_string())?;
+                    sink.set_volume(volume);
+                    sink.append(source);
+                    Ok((sink, dur))
+                }
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(_) => Err("Audio decoder panicked".into()),
             }
-            Ok(Err(e)) => Err(e.to_string()),
-            Err(_) => Err("Audio decoder panicked".into()),
-        }
-    } else {
-        let file = File::open(path).map_err(|e| e.to_string())?;
-        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            rodio::Decoder::new(BufReader::new(file))
-        }));
-        match attempt {
-            Ok(Ok(source)) => {
-                let sink = rodio::Sink::try_new(handle).map_err(|e| e.to_string())?;
-                sink.set_volume(volume);
-                sink.append(source);
-                Ok(sink)
+        } else {
+            let file = File::open(path).map_err(|e| e.to_string())?;
+            let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                rodio::Decoder::new(BufReader::new(file))
+            }));
+            match attempt {
+                Ok(Ok(source)) => {
+                    let dur = source.total_duration().map(|d| d.as_secs_f32());
+                    let sink = rodio::Sink::try_new(handle).map_err(|e| e.to_string())?;
+                    sink.set_volume(volume);
+                    sink.append(source);
+                    Ok((sink, dur))
+                }
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(_) => Err("Audio decoder panicked".into()),
             }
-            Ok(Err(e)) => Err(e.to_string()),
-            Err(_) => Err("Audio decoder panicked".into()),
-        }
-    };
+        };
     if rodio_res.is_ok() {
         return rodio_res;
     }
     #[cfg(windows)]
     {
         if let Ok(samples) = decode_audio_mf(path) {
+            let dur = Some(samples.len() as f32 / (44100.0 * 2.0));
             let sink = rodio::Sink::try_new(handle).map_err(|e| e.to_string())?;
             sink.set_volume(volume);
             sink.append(rodio::buffer::SamplesBuffer::new(2, 44100, samples));
-            return Ok(sink);
+            return Ok((sink, dur));
         }
     }
     rodio_res
@@ -264,12 +279,16 @@ pub(super) struct VideoState {
     pub frame_seq: u64,
     pub playing: bool,
     pub position_secs: f64,
+    pub duration_secs: Option<f64>,
+    pub volume: f32,
     pub error: Option<String>,
 }
 
 enum VideoCmd {
     TogglePause,
+    Stop,
     Restart,
+    SetVolume(f32),
     Shutdown,
 }
 
@@ -288,6 +307,8 @@ impl VideoSession {
             frame_seq: 0,
             playing: true,
             position_secs: 0.0,
+            duration_secs: None,
+            volume: 0.85,
             error: None,
         }));
         let (tx, rx) = mpsc::channel::<VideoCmd>();
@@ -309,8 +330,16 @@ impl VideoSession {
         let _ = self.tx.send(VideoCmd::TogglePause);
     }
 
+    pub fn stop(&self) {
+        let _ = self.tx.send(VideoCmd::Stop);
+    }
+
     pub fn restart(&self) {
         let _ = self.tx.send(VideoCmd::Restart);
+    }
+
+    pub fn set_volume(&self, vol: f32) {
+        let _ = self.tx.send(VideoCmd::SetVolume(vol.clamp(0.0, 1.5)));
     }
 
     pub fn snapshot(&self) -> VideoState {
@@ -319,6 +348,8 @@ impl VideoSession {
             frame_seq: 0,
             playing: false,
             position_secs: 0.0,
+            duration_secs: None,
+            volume: 0.85,
             error: None,
         })
     }
@@ -391,8 +422,22 @@ fn video_worker(path: PathBuf, state: Arc<Mutex<VideoState>>, rx: mpsc::Receiver
             Ok((reader, w, h))
         };
 
+        let mut volume = 0.85_f32;
         let mut reader_pair = match open_reader() {
-            Ok(r) => Some(r),
+            Ok((r, w, h)) => {
+                let dur = r
+                    .GetPresentationAttribute(
+                        MF_SOURCE_READER_MEDIASOURCE.0 as u32,
+                        &MF_PD_DURATION,
+                    )
+                    .ok()
+                    .and_then(|pv| u64::try_from(&pv).ok())
+                    .map(|ns100| ns100 as f64 / 10_000_000.0);
+                if let Ok(mut g) = state.lock() {
+                    g.duration_secs = dur;
+                }
+                Some((r, w, h))
+            }
             Err(err) => {
                 if let Ok(mut g) = state.lock() {
                     g.playing = false;
@@ -407,6 +452,7 @@ fn video_worker(path: PathBuf, state: Arc<Mutex<VideoState>>, rx: mpsc::Receiver
         let mut audio_sink: Option<rodio::Sink> = if let Some((_, handle)) = &audio_handle {
             decode_audio_mf(&path).ok().and_then(|samples| {
                 let s = rodio::Sink::try_new(handle).ok()?;
+                s.set_volume(volume);
                 s.append(rodio::buffer::SamplesBuffer::new(2, 44100, samples));
                 Some(s)
             })
@@ -431,9 +477,37 @@ fn video_worker(path: PathBuf, state: Arc<Mutex<VideoState>>, rx: mpsc::Receiver
                         }
                         return;
                     }
+                    VideoCmd::SetVolume(v) => {
+                        volume = v;
+                        if let Some(s) = &audio_sink {
+                            s.set_volume(volume);
+                        }
+                        if let Ok(mut g) = state.lock() {
+                            g.volume = volume;
+                        }
+                    }
+                    VideoCmd::Stop => {
+                        playing = false;
+                        base_ts_secs = 0.0;
+                        drop(audio_sink.take());
+                        reader_pair = open_reader().ok();
+                        if let Ok(mut g) = state.lock() {
+                            g.playing = false;
+                            g.position_secs = 0.0;
+                        }
+                    }
                     VideoCmd::TogglePause => {
                         playing = !playing;
-                        if let Some(s) = &audio_sink {
+                        if playing && audio_sink.is_none() {
+                            if let Some((_, handle)) = &audio_handle {
+                                audio_sink = decode_audio_mf(&path).ok().and_then(|samples| {
+                                    let s = rodio::Sink::try_new(handle).ok()?;
+                                    s.set_volume(volume);
+                                    s.append(rodio::buffer::SamplesBuffer::new(2, 44100, samples));
+                                    Some(s)
+                                });
+                            }
+                        } else if let Some(s) = &audio_sink {
                             if playing {
                                 s.play();
                             } else {
@@ -458,6 +532,7 @@ fn video_worker(path: PathBuf, state: Arc<Mutex<VideoState>>, rx: mpsc::Receiver
                             drop(audio_sink.take());
                             audio_sink = decode_audio_mf(&path).ok().and_then(|samples| {
                                 let s = rodio::Sink::try_new(handle).ok()?;
+                                s.set_volume(volume);
                                 s.append(rodio::buffer::SamplesBuffer::new(2, 44100, samples));
                                 Some(s)
                             });
@@ -554,7 +629,13 @@ fn audio_worker(
     let mut loop_playlist = false;
     let mut sink: Option<rodio::Sink> = if let Some(first) = tracks.first() {
         match load_into_sink(first, &handle, volume) {
-            Ok(s) => Some(s),
+            Ok((s, dur)) => {
+                if let Ok(mut guard) = state.lock() {
+                    guard.duration_secs = dur;
+                    guard.elapsed_secs = 0.0;
+                }
+                Some(s)
+            }
             Err(err) => {
                 if let Ok(mut guard) = state.lock() {
                     guard.playing = false;
@@ -576,11 +657,13 @@ fn audio_worker(
                         current = idx;
                         drop(sink.take());
                         match load_into_sink(&tracks[current], &handle, volume) {
-                            Ok(s) => {
+                            Ok((s, dur)) => {
                                 sink = Some(s);
                                 if let Ok(mut g) = state.lock() {
                                     g.current = current;
                                     g.playing = true;
+                                    g.elapsed_secs = 0.0;
+                                    g.duration_secs = dur;
                                     g.error = None;
                                 }
                             }
@@ -588,6 +671,8 @@ fn audio_worker(
                                 if let Ok(mut g) = state.lock() {
                                     g.current = current;
                                     g.playing = false;
+                                    g.elapsed_secs = 0.0;
+                                    g.duration_secs = None;
                                     g.error = Some(err);
                                 }
                             }
@@ -608,10 +693,12 @@ fn audio_worker(
                             }
                         }
                     } else if let Some(path) = tracks.get(current) {
-                        if let Ok(s) = load_into_sink(path, &handle, volume) {
+                        if let Ok((s, dur)) = load_into_sink(path, &handle, volume) {
                             sink = Some(s);
                             if let Ok(mut g) = state.lock() {
                                 g.playing = true;
+                                g.elapsed_secs = 0.0;
+                                g.duration_secs = dur;
                                 g.error = None;
                             }
                         }
@@ -621,6 +708,7 @@ fn audio_worker(
                     drop(sink.take());
                     if let Ok(mut g) = state.lock() {
                         g.playing = false;
+                        g.elapsed_secs = 0.0;
                     }
                 }
                 AudioCmd::SetVolume(v) => {
@@ -645,6 +733,9 @@ fn audio_worker(
         }
 
         if let Some(s) = &sink {
+            if let Ok(mut g) = state.lock() {
+                g.elapsed_secs = s.get_pos().as_secs_f32();
+            }
             if s.empty() {
                 drop(sink.take());
                 let next = if current + 1 < tracks.len() {
@@ -657,11 +748,13 @@ fn audio_worker(
                 if let Some(next_idx) = next {
                     current = next_idx;
                     match load_into_sink(&tracks[current], &handle, volume) {
-                        Ok(new_sink) => {
+                        Ok((new_sink, dur)) => {
                             sink = Some(new_sink);
                             if let Ok(mut g) = state.lock() {
                                 g.current = current;
                                 g.playing = true;
+                                g.elapsed_secs = 0.0;
+                                g.duration_secs = dur;
                                 g.error = None;
                             }
                         }
@@ -669,6 +762,8 @@ fn audio_worker(
                             if let Ok(mut g) = state.lock() {
                                 g.current = current;
                                 g.playing = false;
+                                g.elapsed_secs = 0.0;
+                                g.duration_secs = None;
                                 g.error = Some(err);
                             }
                         }

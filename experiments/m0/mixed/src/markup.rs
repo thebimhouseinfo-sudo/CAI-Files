@@ -25,6 +25,8 @@ enum MarkKind {
         has_arrow: bool,
         font_size: f32,
         box_size: egui::Vec2,
+        bg_color: Color32,
+        text_color: Color32,
     },
     Image(egui::TextureHandle),
 }
@@ -69,8 +71,8 @@ enum DragAction {
     Draw,
     Move,
     MoveStart,
-    ResizeEnd,
-    ResizeTextBox,
+    ResizeCorner(u8), // 0=TL, 1=TR, 2=BL, 3=BR
+    ResizeTextBox(u8),
 }
 
 pub(super) struct Markup {
@@ -262,56 +264,68 @@ impl Markup {
             return;
         };
         let mut delete_now = false;
-        ui.scope(|ui| {
-            let v = &mut ui.style_mut().visuals;
-            v.widgets.inactive.bg_fill = Color32::from_rgb(55, 60, 68);
-            v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(90, 98, 110));
-            if let Some(list) = self.marks.get_mut(&page) {
-                if let Some(item) = list.get_mut(idx) {
-                    ui.strong("SELECTED MARKUP");
-                    ui.separator();
-                    if !matches!(item.kind, MarkKind::Image(_)) {
-                        ui.horizontal(|ui| {
-                            ui.label("Color");
-                            ui.color_edit_button_srgba(&mut item.color);
-                        });
-                    }
-                    if !matches!(item.kind, MarkKind::Highlight | MarkKind::Image(_)) {
-                        ui.add(
-                            egui::Slider::new(&mut item.stroke_width, 1.0..=10.0).text("Thickness"),
-                        );
-                    }
-                    let mut op = (item.opacity as f32 / 255.0 * 100.0).round();
+        if let Some(list) = self.marks.get_mut(&page) {
+            if let Some(item) = list.get_mut(idx) {
+                ui.strong("SELECTED MARKUP");
+                ui.separator();
+                if !matches!(item.kind, MarkKind::Image(_)) {
+                    ui.horizontal(|ui| {
+                        ui.label("Border / Line");
+                        ui.color_edit_button_srgba(&mut item.color);
+                    });
+                }
+                if !matches!(item.kind, MarkKind::Highlight | MarkKind::Image(_)) {
+                    ui.horizontal(|ui| {
+                        ui.label("Thickness");
+                        ui.add(egui::Slider::new(&mut item.stroke_width, 1.0..=10.0));
+                    });
+                }
+                let mut op = (item.opacity as f32 / 255.0 * 100.0).round();
+                ui.horizontal(|ui| {
+                    ui.label("Opacity");
                     if ui
-                        .add(egui::Slider::new(&mut op, 10.0..=100.0).suffix("%").text("Opacity"))
+                        .add(egui::Slider::new(&mut op, 10.0..=100.0).suffix("%"))
                         .changed()
                     {
                         item.opacity = ((op / 100.0) * 255.0).round().clamp(20.0, 255.0) as u8;
                     }
-                    if let MarkKind::TextBox {
-                        text,
-                        has_arrow,
-                        font_size,
-                        ..
-                    } = &mut item.kind
-                    {
-                        ui.checkbox(has_arrow, "Leader arrow");
-                        ui.add(egui::Slider::new(font_size, 10.0..=42.0).text("Font size"));
-                        ui.label("Text");
-                        ui.add(
-                            egui::TextEdit::multiline(text)
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY),
-                        );
-                    }
-                    ui.add_space(4.0);
-                    if ui.button("Delete markup").clicked() {
-                        delete_now = true;
-                    }
-                    ui.separator();
+                });
+                if let MarkKind::TextBox {
+                    text,
+                    has_arrow,
+                    font_size,
+                    bg_color,
+                    text_color,
+                    ..
+                } = &mut item.kind
+                {
+                    ui.horizontal(|ui| {
+                        ui.label("Background");
+                        ui.color_edit_button_srgba(bg_color);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Text Color");
+                        ui.color_edit_button_srgba(text_color);
+                    });
+                    ui.checkbox(has_arrow, "Leader arrow");
+                    ui.horizontal(|ui| {
+                        ui.label("Font size");
+                        ui.add(egui::Slider::new(font_size, 10.0..=42.0));
+                    });
+                    ui.label("Text");
+                    ui.add(
+                        egui::TextEdit::multiline(text)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    );
                 }
+                ui.add_space(4.0);
+                if ui.button("Delete markup").clicked() {
+                    delete_now = true;
+                }
+                ui.separator();
             }
-        });
+        }
         if delete_now {
             self.delete_selected();
         }
@@ -341,6 +355,8 @@ impl Markup {
                     has_arrow: true,
                     font_size: self.default_font_size,
                     box_size: egui::vec2(0.18, 0.06),
+                    bg_color: Color32::from_rgb(32, 34, 38),
+                    text_color: Color32::WHITE,
                 },
                 self.default_color,
                 235,
@@ -371,6 +387,12 @@ impl Markup {
         let tool = self.tool.filter(|_| active);
         let mut captured_rect: Option<Rect> = None;
 
+        if active && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.tool = None;
+            self.start = None;
+            self.drag_action = None;
+            self.drag_last = None;
+        }
         if active && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::V)) {
             self.paste_clipboard_image(page);
         }
@@ -459,6 +481,8 @@ impl Markup {
                         text,
                         has_arrow,
                         font_size,
+                        bg_color,
+                        text_color,
                         ..
                     } => {
                         let box_rect = item.text_box_view_rect(surface, turns);
@@ -467,18 +491,26 @@ impl Markup {
                             painter.line_segment([anchor, p0], stroke);
                             draw_arrow_head(&painter, anchor, p0, stroke);
                         }
-                        painter.rect_filled(
-                            box_rect,
-                            3.0,
-                            Color32::from_rgba_unmultiplied(32, 34, 38, item.opacity),
+                        let fill_bg = Color32::from_rgba_unmultiplied(
+                            bg_color.r(),
+                            bg_color.g(),
+                            bg_color.b(),
+                            item.opacity,
                         );
+                        let fg_text = Color32::from_rgba_unmultiplied(
+                            text_color.r(),
+                            text_color.g(),
+                            text_color.b(),
+                            item.opacity,
+                        );
+                        painter.rect_filled(box_rect, 3.0, fill_bg);
                         painter.rect_stroke(box_rect, 3.0, stroke, StrokeKind::Inside);
                         painter.with_clip_rect(box_rect.shrink(4.0)).text(
                             box_rect.left_top() + egui::vec2(5.0, 4.0),
                             egui::Align2::LEFT_TOP,
                             text,
                             egui::FontId::proportional(*font_size),
-                            color,
+                            fg_text,
                         );
                     }
                     MarkKind::Image(tex) => {
@@ -508,11 +540,18 @@ impl Markup {
                             Stroke::new(1.2, handle_color),
                             StrokeKind::Inside,
                         );
-                        painter.rect_filled(
-                            Rect::from_center_size(box_rect.right_bottom(), egui::vec2(8.0, 8.0)),
-                            1.0,
-                            handle_color,
-                        );
+                        for corner in [
+                            box_rect.left_top(),
+                            box_rect.right_top(),
+                            box_rect.left_bottom(),
+                            box_rect.right_bottom(),
+                        ] {
+                            painter.rect_filled(
+                                Rect::from_center_size(corner, egui::vec2(8.0, 8.0)),
+                                1.0,
+                                handle_color,
+                            );
+                        }
                         if *has_arrow {
                             painter.circle_filled(p0, 5.0, Color32::from_rgb(255, 190, 75));
                         }
@@ -523,11 +562,18 @@ impl Markup {
                             Stroke::new(1.2, handle_color),
                             StrokeKind::Inside,
                         );
-                        painter.rect_filled(
-                            Rect::from_center_size(p1, egui::vec2(8.0, 8.0)),
-                            1.0,
-                            handle_color,
-                        );
+                        for corner in [
+                            r.left_top(),
+                            r.right_top(),
+                            r.left_bottom(),
+                            r.right_bottom(),
+                        ] {
+                            painter.rect_filled(
+                                Rect::from_center_size(corner, egui::vec2(8.0, 8.0)),
+                                1.0,
+                                handle_color,
+                            );
+                        }
                     }
                 }
             }
@@ -625,15 +671,23 @@ impl Markup {
                         if let MarkKind::TextBox { has_arrow, .. } = &item.kind {
                             let p0 = point_to_view(item.start, surface, turns);
                             let box_rect = item.text_box_view_rect(surface, turns);
-                            if *has_arrow && p.distance(p0) <= 10.0 {
+                            if *has_arrow && p.distance(p0) <= 12.0 {
                                 self.drag_action = Some(DragAction::MoveStart);
                                 self.drag_last = Some(point_to_source(p, surface, turns));
                                 return;
                             }
-                            if p.distance(box_rect.right_bottom()) <= 10.0 {
-                                self.drag_action = Some(DragAction::ResizeTextBox);
-                                self.drag_last = Some(point_to_source(p, surface, turns));
-                                return;
+                            let corners = [
+                                (0_u8, box_rect.left_top()),
+                                (1_u8, box_rect.right_top()),
+                                (2_u8, box_rect.left_bottom()),
+                                (3_u8, box_rect.right_bottom()),
+                            ];
+                            for (cid, cp) in corners {
+                                if p.distance(cp) <= 12.0 {
+                                    self.drag_action = Some(DragAction::ResizeTextBox(cid));
+                                    self.drag_last = Some(point_to_source(p, surface, turns));
+                                    return;
+                                }
                             }
                             if box_rect.expand(8.0).contains(p) {
                                 self.drag_action = Some(DragAction::Move);
@@ -643,12 +697,21 @@ impl Markup {
                         } else {
                             let p1 = point_to_view(item.end, surface, turns);
                             let p0 = point_to_view(item.start, surface, turns);
-                            if p.distance(p1) <= 10.0 {
-                                self.drag_action = Some(DragAction::ResizeEnd);
-                                self.drag_last = Some(point_to_source(p, surface, turns));
-                                return;
+                            let r = Rect::from_two_pos(p0, p1);
+                            let corners = [
+                                (0_u8, r.left_top()),
+                                (1_u8, r.right_top()),
+                                (2_u8, r.left_bottom()),
+                                (3_u8, r.right_bottom()),
+                            ];
+                            for (cid, cp) in corners {
+                                if p.distance(cp) <= 12.0 {
+                                    self.drag_action = Some(DragAction::ResizeCorner(cid));
+                                    self.drag_last = Some(point_to_source(p, surface, turns));
+                                    return;
+                                }
                             }
-                            if Rect::from_two_pos(p0, p1).expand(8.0).contains(p) {
+                            if r.expand(8.0).contains(p) {
                                 self.drag_action = Some(DragAction::Move);
                                 self.drag_last = Some(point_to_source(p, surface, turns));
                                 return;
@@ -685,13 +748,55 @@ impl Markup {
                             DragAction::MoveStart => {
                                 item.start = cur_src;
                             }
-                            DragAction::ResizeEnd => {
-                                item.end = cur_src;
+                            DragAction::ResizeCorner(cid) => {
+                                let p0 = point_to_view(item.start, surface, turns);
+                                let p1 = point_to_view(item.end, surface, turns);
+                                let mut r = Rect::from_two_pos(p0, p1);
+                                match cid {
+                                    0 => {
+                                        r.min.x = cur.x.min(r.max.x - 10.0);
+                                        r.min.y = cur.y.min(r.max.y - 10.0);
+                                    }
+                                    1 => {
+                                        r.max.x = cur.x.max(r.min.x + 10.0);
+                                        r.min.y = cur.y.min(r.max.y - 10.0);
+                                    }
+                                    2 => {
+                                        r.min.x = cur.x.min(r.max.x - 10.0);
+                                        r.max.y = cur.y.max(r.min.y + 10.0);
+                                    }
+                                    _ => {
+                                        r.max.x = cur.x.max(r.min.x + 10.0);
+                                        r.max.y = cur.y.max(r.min.y + 10.0);
+                                    }
+                                }
+                                item.start = point_to_source(r.min, surface, turns);
+                                item.end = point_to_source(r.max, surface, turns);
                             }
-                            DragAction::ResizeTextBox => {
+                            DragAction::ResizeTextBox(cid) => {
+                                let mut r = item.text_box_view_rect(surface, turns);
+                                match cid {
+                                    0 => {
+                                        r.min.x = cur.x.min(r.max.x - 48.0);
+                                        r.min.y = cur.y.min(r.max.y - 24.0);
+                                    }
+                                    1 => {
+                                        r.max.x = cur.x.max(r.min.x + 48.0);
+                                        r.min.y = cur.y.min(r.max.y - 24.0);
+                                    }
+                                    2 => {
+                                        r.min.x = cur.x.min(r.max.x - 48.0);
+                                        r.max.y = cur.y.max(r.min.y + 24.0);
+                                    }
+                                    _ => {
+                                        r.max.x = cur.x.max(r.min.x + 48.0);
+                                        r.max.y = cur.y.max(r.min.y + 24.0);
+                                    }
+                                }
+                                item.end = point_to_source(r.min, surface, turns);
                                 if let MarkKind::TextBox { box_size, .. } = &mut item.kind {
-                                    box_size.x = (cur_src.x - item.end.x).clamp(0.05, 0.8);
-                                    box_size.y = (cur_src.y - item.end.y).clamp(0.03, 0.5);
+                                    box_size.x = (r.width() / surface.width().max(1.0)).clamp(0.04, 0.9);
+                                    box_size.y = (r.height() / surface.height().max(1.0)).clamp(0.025, 0.7);
                                 }
                             }
                             DragAction::Draw => (),

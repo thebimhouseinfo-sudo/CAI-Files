@@ -847,6 +847,7 @@ struct IfcView {
     bounds: std::collections::BTreeMap<u32, ifc_scene::Bounds3>,
     entity_by_part: Vec<u32>,
     globals: std::collections::BTreeMap<u32, String>,
+    grid_lines: Vec<cai_m0_ifc::IfcGridLine>,
     visible: ifc_scene::Visibility,
     selected: std::collections::BTreeSet<u32>,
     box_start: Option<egui::Pos2>,
@@ -877,6 +878,7 @@ impl IfcView {
             bounds: model.bounds_by_entity,
             entity_by_part,
             globals: model.globals,
+            grid_lines: model.grid_lines,
             visible: ifc_scene::Visibility::new(count),
             triangles: model.triangles,
             selected: Default::default(),
@@ -1580,18 +1582,8 @@ impl Probe {
             if show_ifc_view_pad(ui.ctx(), rect, index, &mut view.pose) {
                 activated = true;
             }
-            {
+            if !view.grid_lines.is_empty() {
                 let painter = ui.painter().with_clip_rect(rect);
-                let grid_step = (view.pose.fit * 0.1).max(0.5);
-                let base_z = view
-                    .bounds
-                    .values()
-                    .map(|b| b.min[2])
-                    .reduce(f32::min)
-                    .unwrap_or(view.pose.center[2]);
-                let cx = view.pose.center[0];
-                let cy = view.pose.center[1];
-                let half = grid_step * 5.0;
                 let project = |p: [f32; 3]| -> Option<egui::Pos2> {
                     let px = cull_camera.pixel_at_position(td::vec3(p[0], p[1], p[2]));
                     let pt = egui::pos2(
@@ -1601,36 +1593,25 @@ impl Probe {
                     (pt.x.is_finite() && pt.y.is_finite()).then_some(pt)
                 };
                 let grid_stroke =
-                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(120, 135, 150, 42));
-                for i in -5..=5 {
-                    let d = i as f32 * grid_step;
-                    let sx = if i == 0 {
-                        egui::Stroke::new(
-                            1.2,
-                            egui::Color32::from_rgba_unmultiplied(95, 175, 115, 95),
-                        )
-                    } else {
-                        grid_stroke
-                    };
-                    if let (Some(a), Some(b)) = (
-                        project([cx + d, cy - half, base_z]),
-                        project([cx + d, cy + half, base_z]),
-                    ) {
-                        painter.line_segment([a, b], sx);
-                    }
-                    let sy = if i == 0 {
-                        egui::Stroke::new(
-                            1.2,
-                            egui::Color32::from_rgba_unmultiplied(195, 100, 100, 95),
-                        )
-                    } else {
-                        grid_stroke
-                    };
-                    if let (Some(a), Some(b)) = (
-                        project([cx - half, cy + d, base_z]),
-                        project([cx + half, cy + d, base_z]),
-                    ) {
-                        painter.line_segment([a, b], sy);
+                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(110, 170, 225, 130));
+                for gl in &view.grid_lines {
+                    if let (Some(a), Some(b)) = (project(gl.start), project(gl.end)) {
+                        painter.add(egui::Shape::dashed_line(&[a, b], grid_stroke, 8.0, 5.0));
+                        if !gl.tag.is_empty() && rect.contains(b) {
+                            painter.circle_filled(
+                                b,
+                                9.0,
+                                egui::Color32::from_rgba_unmultiplied(30, 40, 54, 210),
+                            );
+                            painter.circle_stroke(b, 9.0, grid_stroke);
+                            painter.text(
+                                b,
+                                egui::Align2::CENTER_CENTER,
+                                &gl.tag,
+                                egui::FontId::proportional(9.5),
+                                egui::Color32::from_rgb(220, 235, 250),
+                            );
+                        }
                     }
                 }
             }

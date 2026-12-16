@@ -5,7 +5,7 @@ use acadrust::{
     objects::ObjectType,
 };
 use eframe::egui::Color32;
-use std::{f64::consts::TAU, fs, path::Path};
+use std::{collections::HashMap, f64::consts::TAU, fs, path::Path};
 
 const MAX_SOURCE: u64 = 64 * 1024 * 1024;
 const MAX_SEGMENTS_PER_SPACE: usize = 250_000;
@@ -31,10 +31,7 @@ pub(super) fn accepts(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("dwg") || ext.eq_ignore_ascii_case("dxf"))
 }
 
-pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
-    if !accepts(path) || !fs::symlink_metadata(path).map_err(|e| e.to_string())?.is_file() {
-        return Err("Select a regular DWG or DXF file".into());
-    }
+fn load_cad_doc(path: &Path) -> Result<CadDocument, String> {
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.len() > MAX_SOURCE {
         return Err("CAD drawing exceeds the 64 MiB preview size limit".into());
@@ -43,18 +40,64 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
         .extension()
         .and_then(|s| s.to_str())
         .is_some_and(|s| s.eq_ignore_ascii_case("dxf"));
-    let doc: CadDocument = if is_dxf {
+    if is_dxf {
         let reader = DxfReader::from_file(path).map_err(|e| e.to_string())?;
-        reader.read().map_err(|e| e.to_string())?
+        reader.read().map_err(|e| e.to_string())
     } else {
         let mut reader = DwgReader::from_file(path).map_err(|e| e.to_string())?;
-        reader.read().map_err(|e| e.to_string())?
-    };
+        reader.read().map_err(|e| e.to_string())
+    }
+}
+
+pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
+    if !accepts(path) || !fs::symlink_metadata(path).map_err(|e| e.to_string())?.is_file() {
+        return Err("Select a regular DWG or DXF file".into());
+    }
+    let doc = load_cad_doc(path)?;
+    let mut xrefs: HashMap<String, CadDocument> = HashMap::new();
+    if let Some(parent) = path.parent() {
+        for br in doc.block_records.iter() {
+            if xrefs.len() >= 16 {
+                break;
+            }
+            if (br.flags.is_xref || br.flags.is_xref_overlay) && !br.xref_path.trim().is_empty() {
+                let raw_rel = br.xref_path.trim().replace('\\', "/");
+                let candidate = parent.join(&raw_rel);
+                let resolved = if candidate.is_file() {
+                    Some(candidate)
+                } else {
+                    let direct = Path::new(br.xref_path.trim());
+                    if direct.is_file() {
+                        Some(direct.to_path_buf())
+                    } else {
+                        direct
+                            .file_name()
+                            .map(|f| parent.join(f))
+                            .filter(|p| p.is_file())
+                    }
+                };
+                if let Some(xp) = resolved {
+                    if xp != path {
+                        if let Ok(xdoc) = load_cad_doc(&xp) {
+                            xrefs.insert(br.name.to_ascii_lowercase(), xdoc);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let mut spaces = Vec::new();
     let mut total_entities = 0_usize;
 
-    let model = extract_space(&doc, "*Model_Space", "Model".to_owned(), true, &mut total_entities);
+    let model = extract_space(
+        &doc,
+        &xrefs,
+        "*Model_Space",
+        "Model".to_owned(),
+        true,
+        &mut total_entities,
+    );
     let model_segments = model.segments.clone();
     let model_texts = model.texts.clone();
     let model_min = model.min;
@@ -88,7 +131,7 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
     }
     layouts.sort_by(|a, b| a.1.cmp(&b.1));
     for (block_name, label) in layouts {
-        let mut space = extract_space(&doc, &block_name, label, false, &mut total_entities);
+        let mut space = extract_space(&doc, &xrefs, &block_name, label, false, &mut total_entities);
         // Project Model_Space into any Paper Space viewports using the viewport's camera.
         for entity in doc.entities_in_block(&block_name) {
             if let EntityType::Viewport(vp) = entity {
@@ -427,6 +470,7 @@ impl Xform2 {
 
 fn extract_space(
     doc: &CadDocument,
+    xrefs: &HashMap<String, CadDocument>,
     block_name: &str,
     label: String,
     is_model: bool,
@@ -444,7 +488,7 @@ fn extract_space(
     let xf = Xform2::identity();
     for entity in doc.entities_in_block(block_name) {
         *total_entities += 1;
-        collect_entity(doc, entity, xf, "", 0, &mut space);
+        collect_entity(doc, xrefs, entity, xf, "", 0, &mut space);
         if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
             break;
         }
@@ -474,6 +518,7 @@ fn push_seg(space: &mut CadSpace, a: [f32; 2], b: [f32; 2], color: Color32, dash
 
 fn collect_entity(
     doc: &CadDocument,
+    xrefs: &HashMap<String, CadDocument>,
     entity: &EntityType,
     xf: Xform2,
     parent_layer: &str,
@@ -788,10 +833,22 @@ fn collect_entity(
                 rot: ins.rotation,
             };
             let next_xf = xf.compose(child);
+            let mut had_entities = false;
             for sub in doc.entities_in_block(&ins.block_name) {
-                collect_entity(doc, sub, next_xf, ins_layer, depth + 1, space);
+                had_entities = true;
+                collect_entity(doc, xrefs, sub, next_xf, ins_layer, depth + 1, space);
                 if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
                     break;
+                }
+            }
+            if !had_entities {
+                if let Some(xdoc) = xrefs.get(&ins.block_name.to_ascii_lowercase()) {
+                    for sub in xdoc.entities_in_block("*Model_Space") {
+                        collect_entity(xdoc, xrefs, sub, next_xf, ins_layer, depth + 1, space);
+                        if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
+                            break;
+                        }
+                    }
                 }
             }
         }
