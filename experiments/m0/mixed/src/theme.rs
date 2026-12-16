@@ -82,7 +82,7 @@ impl Mode {
                 secondary: rgb(0xa5adb6),
                 accent: rgb(0x6ba5dc),
                 success: rgb(0x94c4a0),
-                hover: rgb(0x3a434f),
+                hover: rgb(0x363d47),
                 selected: rgb(0x285482),
                 selected_text: rgb(0xffffff),
                 tab_indicator: rgb(0x8bb4da),
