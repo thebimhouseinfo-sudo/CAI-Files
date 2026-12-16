@@ -3288,7 +3288,7 @@ impl Shell {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         let mut interacted = false;
-        let (drop_resp, _) = ui.dnd_drop_zone::<Vec<PathBuf>, _>(
+        let (drop_inner, dropped) = ui.dnd_drop_zone::<Vec<PathBuf>, _>(
             egui::Frame::new().inner_margin(egui::Margin::same(16)),
             |ui| {
                 let track_name = session
@@ -3339,7 +3339,7 @@ impl Shell {
                                         session.tracks.len()
                                     ))
                                     .size(12.0)
-                                    .color(p.muted),
+                                    .color(p.secondary),
                                 );
                             });
                         });
@@ -3399,7 +3399,7 @@ impl Shell {
                                     ui.label(
                                         RichText::new(format!("{:.0}%", vol * 100.0))
                                             .size(11.5)
-                                            .color(p.muted),
+                                            .color(p.secondary),
                                     );
                                     if ui
                                         .add(
@@ -3411,7 +3411,7 @@ impl Shell {
                                         session.set_volume(vol);
                                         interacted = true;
                                     }
-                                    ui.label(RichText::new("Vol").size(12.0).color(p.muted));
+                                    ui.label(RichText::new("Vol").size(12.0).color(p.secondary));
                                 },
                             );
                         });
@@ -3450,6 +3450,7 @@ impl Shell {
                 });
             },
         );
+        let drop_resp = &drop_inner.response;
         let hovered_external = drop_resp.contains_pointer()
             && ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
         if drop_resp.dnd_hover_payload::<Vec<PathBuf>>().is_some() || hovered_external {
@@ -3460,7 +3461,7 @@ impl Shell {
                 egui::StrokeKind::Inside,
             );
         }
-        if let Some(dropped) = drop_resp.dnd_release_payload::<Vec<PathBuf>>() {
+        if let Some(dropped) = dropped {
             let extra: Vec<PathBuf> = dropped
                 .iter()
                 .filter(|p| super::audio_preview::accepts(p))
@@ -3475,7 +3476,7 @@ impl Shell {
                 i.raw
                     .dropped_files
                     .iter()
-                    .filter_map(|f| f.path.clone())
+                    .filter_map(|f| f.path().map(|p| p.to_path_buf()))
                     .filter(|p| super::audio_preview::accepts(p))
                     .collect()
             });
@@ -3535,7 +3536,7 @@ impl Shell {
                         ui.label(
                             RichText::new(format!("{:.1}s", state.position_secs))
                                 .size(12.0)
-                                .color(p.muted),
+                                .color(p.secondary),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("Open in System Player").clicked() {
@@ -3729,8 +3730,9 @@ impl Shell {
                             count: page.count,
                         }),
                     );
+                    let cont = self.pdf_continuous(tab);
                     if let Some(pan) = self.raster_pan.get_mut(&tab) {
-                        pan.y = if self.pdf_continuous(tab) {
+                        pan.y = if cont {
                             if step > 0 { 1.0e6 } else { -1.0e6 }
                         } else {
                             0.0
@@ -3744,8 +3746,9 @@ impl Shell {
             }
             if let Some(path) = self.documents.get(&tab).map(|doc| doc.path.clone()) {
                 self.start_raster(ctx, &path, PreviewKind::Pdf, RasterDestination::Page { tab, index });
+                let cont = self.pdf_continuous(tab);
                 if let Some(pan) = self.raster_pan.get_mut(&tab) {
-                    pan.y = if self.pdf_continuous(tab) {
+                    pan.y = if cont {
                         if step > 0 { 1.0e6 } else { -1.0e6 }
                     } else {
                         0.0
@@ -6069,6 +6072,7 @@ mod tests {
             ],
             columns: 2,
             clipped: false,
+            merged: Vec::new(),
         };
         assert_eq!(
             selection_tsv(&sheet, CellRange::new((0, 0), (1, 1))).unwrap(),
@@ -6086,6 +6090,7 @@ mod tests {
             ],
             columns: 3,
             clipped: false,
+            merged: Vec::new(),
         };
         assert_eq!(auto_fit_column_width(&sheet, 0), EXCEL_MIN_COLUMN_WIDTH);
         assert!(auto_fit_column_width(&sheet, 1) > auto_fit_column_width(&sheet, 0));
