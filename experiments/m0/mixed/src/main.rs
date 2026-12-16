@@ -976,6 +976,10 @@ struct Probe {
     visible: [bool; 2],
     gpu: Option<td::Context>,
     gpu_attempted: bool,
+    last_full: bool,
+    html_webview_rect: Option<(usize, egui::Rect)>,
+    #[cfg(windows)]
+    html_webview: Option<(usize, wry::WebView)>,
 }
 fn raster_extent(native: egui::Vec2, turns: u8) -> egui::Vec2 {
     if turns % 2 == 0 {
@@ -1138,7 +1142,8 @@ fn show_raster(
                 };
                 let next_y = pan.y + wheel.y;
                 if let Some(_next_h) = continuous_next_height {
-                    if wheel.y < -1.0 && next_y <= min_pan_y + 2.0 {
+                    let threshold_down = -(extent.y * scale * 0.5 + 6.0);
+                    if wheel.y < -1.0 && next_y <= threshold_down {
                         page_step = Some(1);
                     } else if wheel.y > 2.0 && pan.y >= max_pan_y - 1.0 {
                         page_step = Some(-1);
@@ -1235,6 +1240,10 @@ impl Probe {
             visible: [true; 2],
             gpu,
             gpu_attempted: demo,
+            last_full: false,
+            html_webview_rect: None,
+            #[cfg(windows)]
+            html_webview: None,
         })
     }
     fn model_pane(&mut self, ui: &mut egui::Ui, index: usize) {
@@ -1881,6 +1890,14 @@ impl Probe {
                             if self.shell.raster(index).is_some() {
                                 self.raster_pane(ui, index);
                             } else if self.shell.is_html(index) && !self.shell.html_code_mode(index) {
+                                #[cfg(windows)]
+                                if self.mode == 0 && index == self.active {
+                                    let avail = ui.available_size().max(egui::vec2(1.0, 1.0));
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(avail, egui::Sense::hover());
+                                    self.html_webview_rect = Some((index, rect));
+                                    return;
+                                }
                                 if let Some(blocks) = self.shell.html_rendered_blocks(index) {
                                     let p = self.shell.theme.palette();
                                     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1999,7 +2016,60 @@ impl eframe::App for Probe {
                 .gl()
                 .and_then(|gl| td::Context::from_gl_context(gl.clone()).ok());
         }
+        if self.shell.full != self.last_full {
+            self.last_full = self.shell.full;
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.shell.full));
+        }
+        self.html_webview_rect = None;
         self.shell_frame(ui);
+        #[cfg(windows)]
+        {
+            let popup_open = egui::Popup::is_any_open(ui.ctx());
+            if let Some((doc_id, rect)) = self.html_webview_rect.take().filter(|_| !popup_open) {
+                if rect.width() > 24.0 && rect.height() > 24.0 {
+                    let bounds = wry::Rect {
+                        position: wry::dpi::LogicalPosition::new(
+                            f64::from(rect.min.x),
+                            f64::from(rect.min.y),
+                        )
+                        .into(),
+                        size: wry::dpi::LogicalSize::new(
+                            f64::from(rect.width()),
+                            f64::from(rect.height()),
+                        )
+                        .into(),
+                    };
+                    let reuse = self
+                        .html_webview
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == doc_id);
+                    if reuse {
+                        if let Some((_, wv)) = &self.html_webview {
+                            let _ = wv.set_bounds(bounds);
+                            let _ = wv.set_visible(true);
+                        }
+                    } else {
+                        self.html_webview = None;
+                        if let Some(path) = self.shell.document_path(doc_id) {
+                            let url = format!(
+                                "file:///{}",
+                                path.to_string_lossy().replace('\\', "/")
+                            );
+                            if let Ok(wv) = wry::WebViewBuilder::new()
+                                .with_url(&url)
+                                .with_bounds(bounds)
+                                .build_as_child(frame)
+                            {
+                                self.html_webview = Some((doc_id, wv));
+                            }
+                        }
+                    }
+                }
+            } else if let Some((_, wv)) = &self.html_webview {
+                let _ = wv.set_visible(false);
+            }
+        }
     }
 }
 fn run() -> Fallible<()> {

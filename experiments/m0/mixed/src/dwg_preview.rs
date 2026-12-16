@@ -5,7 +5,12 @@ use acadrust::{
     objects::ObjectType,
 };
 use eframe::egui::Color32;
-use std::{collections::HashMap, f64::consts::TAU, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    f64::consts::TAU,
+    fs,
+    path::Path,
+};
 
 const MAX_SOURCE: u64 = 64 * 1024 * 1024;
 const MAX_SEGMENTS_PER_SPACE: usize = 250_000;
@@ -96,6 +101,7 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
         "*Model_Space",
         "Model".to_owned(),
         true,
+        &HashSet::new(),
         &mut total_entities,
     );
     let model_segments = model.segments.clone();
@@ -131,11 +137,92 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
     }
     layouts.sort_by(|a, b| a.1.cmp(&b.1));
     for (block_name, label) in layouts {
-        let mut space = extract_space(&doc, &xrefs, &block_name, label, false, &mut total_entities);
+        let mut space = extract_space(
+            &doc,
+            &xrefs,
+            &block_name,
+            label,
+            false,
+            &HashSet::new(),
+            &mut total_entities,
+        );
         // Project Model_Space into any Paper Space viewports using the viewport's camera.
         for entity in doc.entities_in_block(&block_name) {
             if let EntityType::Viewport(vp) = entity {
                 if vp.id > 1 && vp.width > 0.0 && vp.height > 0.0 && !model_segments.is_empty() {
+                    let vp_frozen: HashSet<String> = vp
+                        .frozen_layers
+                        .iter()
+                        .map(|s| s.to_ascii_lowercase())
+                        .collect();
+                    let (src_segs, src_texts) = if vp_frozen.is_empty() {
+                        (&model_segments, &model_texts)
+                    } else {
+                        let mut dummy = 0_usize;
+                        let filtered = extract_space(
+                            &doc,
+                            &xrefs,
+                            "*Model_Space",
+                            String::new(),
+                            true,
+                            &vp_frozen,
+                            &mut dummy,
+                        );
+                        // Store into local bindings via Cow-like approach below
+                        let (mcx, mcy, scale, twist) = if vp.view_height > 0.0 {
+                            (
+                                vp.view_target.x + vp.view_center.x,
+                                vp.view_target.y + vp.view_center.y,
+                                vp.height / vp.view_height,
+                                vp.twist_angle,
+                            )
+                        } else {
+                            let mw = (model_max[0] - model_min[0]).max(1e-3) as f64;
+                            let mh = (model_max[1] - model_min[1]).max(1e-3) as f64;
+                            (
+                                (model_min[0] + model_max[0]) as f64 * 0.5,
+                                (model_min[1] + model_max[1]) as f64 * 0.5,
+                                ((vp.width * 0.9) / mw).min((vp.height * 0.9) / mh),
+                                0.0,
+                            )
+                        };
+                        let (ts, tc) = twist.sin_cos();
+                        let project = |pt: [f32; 2]| -> [f32; 2] {
+                            let dx = f64::from(pt[0]) - mcx;
+                            let dy = f64::from(pt[1]) - mcy;
+                            [
+                                (vp.center.x + (dx * tc - dy * ts) * scale) as f32,
+                                (vp.center.y + (dx * ts + dy * tc) * scale) as f32,
+                            ]
+                        };
+                        let min_x = (vp.center.x - vp.width * 0.5) as f32;
+                        let max_x = (vp.center.x + vp.width * 0.5) as f32;
+                        let min_y = (vp.center.y - vp.height * 0.5) as f32;
+                        let max_y = (vp.center.y + vp.height * 0.5) as f32;
+                        for &(a, b, color, dash) in &filtered.segments {
+                            if let Some((ca, cb)) =
+                                clip_segment_rect(project(a), project(b), min_x, min_y, max_x, max_y)
+                            {
+                                push_seg(&mut space, ca, cb, color, dash * scale as f32);
+                            }
+                        }
+                        for (pos, h, wrap_w, rot, text, color) in &filtered.texts {
+                            let pp = project(*pos);
+                            if pp[0] >= min_x && pp[0] <= max_x && pp[1] >= min_y && pp[1] <= max_y
+                            {
+                                space.texts.push((
+                                    pp,
+                                    *h * scale as f32,
+                                    *wrap_w * scale as f32,
+                                    *rot + twist as f32,
+                                    text.clone(),
+                                    *color,
+                                ));
+                            }
+                        }
+                        continue;
+                    };
+                    let _ = (src_segs, src_texts);
                     let (mcx, mcy, scale, twist) = if vp.view_height > 0.0 {
                         (
                             vp.view_target.x + vp.view_center.x,
@@ -271,11 +358,13 @@ fn is_entity_hidden(
     doc: &CadDocument,
     common: &acadrust::entities::EntityCommon,
     parent_layer: &str,
+    extra_frozen: &HashSet<String>,
 ) -> bool {
     if common.invisible {
         return true;
     }
-    is_layer_hidden(doc, effective_layer(&common.layer, parent_layer))
+    let layer = effective_layer(&common.layer, parent_layer);
+    is_layer_hidden(doc, layer) || extra_frozen.contains(&layer.to_ascii_lowercase())
 }
 
 fn resolve_entity_color(
@@ -474,6 +563,7 @@ fn extract_space(
     block_name: &str,
     label: String,
     is_model: bool,
+    extra_frozen: &HashSet<String>,
     total_entities: &mut usize,
 ) -> CadSpace {
     let mut space = CadSpace {
@@ -488,7 +578,7 @@ fn extract_space(
     let xf = Xform2::identity();
     for entity in doc.entities_in_block(block_name) {
         *total_entities += 1;
-        collect_entity(doc, xrefs, entity, xf, "", 0, &mut space);
+        collect_entity(doc, xrefs, entity, xf, "", extra_frozen, 0, &mut space);
         if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
             break;
         }
@@ -522,13 +612,14 @@ fn collect_entity(
     entity: &EntityType,
     xf: Xform2,
     parent_layer: &str,
+    extra_frozen: &HashSet<String>,
     depth: usize,
     space: &mut CadSpace,
 ) {
     if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
         return;
     }
-    if is_entity_hidden(doc, entity.common(), parent_layer) {
+    if is_entity_hidden(doc, entity.common(), parent_layer, extra_frozen) {
         return;
     }
     match entity {
@@ -669,7 +760,14 @@ fn collect_entity(
                 let color = resolve_entity_color(doc, &t.common, parent_layer);
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
                 let wrap_w = (t.rectangle_width * xf.sx.abs()).max(0.0) as f32;
-                let rot = (xf.rot + t.rotation) as f32;
+                let local_rot = if t.rotation.abs() > 1e-6 {
+                    t.rotation
+                } else if t.direction.x.abs() > 1e-6 || t.direction.y.abs() > 1e-6 {
+                    t.direction.y.atan2(t.direction.x)
+                } else {
+                    0.0
+                };
+                let rot = (xf.rot + local_rot) as f32;
                 space.texts.push((
                     pos,
                     (t.height * xf.sy.abs()).max(1.0) as f32,
@@ -724,10 +822,15 @@ fn collect_entity(
             }
             let color = resolve_entity_color(doc, &h.common, parent_layer);
             let dash = resolve_dash_world(doc, &h.common);
+            let mut poly_pts: Vec<[f64; 2]> = Vec::new();
             for path in &h.paths {
                 for edge in &path.edges {
                     match edge {
                         acadrust::entities::BoundaryEdge::Line(l) => {
+                            if poly_pts.is_empty() {
+                                poly_pts.push([l.start.x, l.start.y]);
+                            }
+                            poly_pts.push([l.end.x, l.end.y]);
                             push_seg(
                                 space,
                                 xf.apply(l.start.x, l.start.y),
@@ -748,10 +851,10 @@ fn collect_entity(
                             );
                             for i in 1..=steps {
                                 let a = arc.start_angle + sweep * (i as f64 / steps as f64);
-                                let cur = xf.apply(
-                                    arc.center.x + arc.radius * a.cos(),
-                                    arc.center.y + arc.radius * a.sin(),
-                                );
+                                let wx = arc.center.x + arc.radius * a.cos();
+                                let wy = arc.center.y + arc.radius * a.sin();
+                                poly_pts.push([wx, wy]);
+                                let cur = xf.apply(wx, wy);
                                 push_seg(space, prev, cur, color, dash);
                                 prev = cur;
                             }
@@ -759,6 +862,9 @@ fn collect_entity(
                         _ => (),
                     }
                 }
+            }
+            if poly_pts.len() >= 3 {
+                emit_hatch_fill(&poly_pts, h, xf, color, space);
             }
         }
         EntityType::Wipeout(w) => {
@@ -836,7 +942,16 @@ fn collect_entity(
             let mut had_entities = false;
             for sub in doc.entities_in_block(&ins.block_name) {
                 had_entities = true;
-                collect_entity(doc, xrefs, sub, next_xf, ins_layer, depth + 1, space);
+                collect_entity(
+                    doc,
+                    xrefs,
+                    sub,
+                    next_xf,
+                    ins_layer,
+                    extra_frozen,
+                    depth + 1,
+                    space,
+                );
                 if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
                     break;
                 }
@@ -844,7 +959,16 @@ fn collect_entity(
             if !had_entities {
                 if let Some(xdoc) = xrefs.get(&ins.block_name.to_ascii_lowercase()) {
                     for sub in xdoc.entities_in_block("*Model_Space") {
-                        collect_entity(xdoc, xrefs, sub, next_xf, ins_layer, depth + 1, space);
+                        collect_entity(
+                            xdoc,
+                            xrefs,
+                            sub,
+                            next_xf,
+                            ins_layer,
+                            extra_frozen,
+                            depth + 1,
+                            space,
+                        );
                         if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
                             break;
                         }
@@ -853,5 +977,80 @@ fn collect_entity(
             }
         }
         _ => (),
+    }
+}
+
+fn emit_hatch_fill(
+    poly: &[[f64; 2]],
+    h: &acadrust::entities::Hatch,
+    xf: Xform2,
+    color: Color32,
+    space: &mut CadSpace,
+) {
+    let mut angles: Vec<(f64, f64)> = Vec::new();
+    for pl in &h.pattern.lines {
+        let raw_step = pl.offset.y.hypot(pl.offset.x) * h.pattern_scale.max(0.05);
+        if raw_step > 1e-4 {
+            angles.push((pl.angle + h.pattern_angle, raw_step));
+        }
+    }
+    if angles.is_empty() {
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for &[x, y] in poly {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        let span = (max_x - min_x).max(max_y - min_y).max(1.0);
+        let step = (span / 16.0).max(h.pattern_scale * 2.0);
+        angles.push((h.pattern_angle + std::f64::consts::FRAC_PI_4, step));
+        let pname = h.pattern.name.to_ascii_uppercase();
+        if pname.contains("NET") || pname.contains("CROSS") || pname.contains("GRID") {
+            angles.push((
+                h.pattern_angle + std::f64::consts::FRAC_PI_4 + std::f64::consts::FRAC_PI_2,
+                step,
+            ));
+        }
+    }
+    for (ang, raw_step) in angles.into_iter().take(2) {
+        let (s, c) = ang.sin_cos();
+        let rot_pts: Vec<[f64; 2]> = poly
+            .iter()
+            .map(|&[x, y]| [x * c + y * s, -x * s + y * c])
+            .collect();
+        let mut ry_min = f64::INFINITY;
+        let mut ry_max = f64::NEG_INFINITY;
+        for &[_, ry] in &rot_pts {
+            ry_min = ry_min.min(ry);
+            ry_max = ry_max.max(ry);
+        }
+        let span = (ry_max - ry_min).max(1e-3);
+        let step = raw_step.max(span / 48.0);
+        let mut y = ry_min + step * 0.5;
+        let mut xs = Vec::new();
+        while y < ry_max {
+            xs.clear();
+            for i in 0..rot_pts.len() {
+                let a = rot_pts[i];
+                let b = rot_pts[(i + 1) % rot_pts.len()];
+                if (a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y) {
+                    let t = (y - a[1]) / (b[1] - a[1]);
+                    xs.push(a[0] + t * (b[0] - a[0]));
+                }
+            }
+            xs.sort_by(f64::total_cmp);
+            for pair in xs.chunks_exact(2) {
+                let wx0 = pair[0] * c - y * s;
+                let wy0 = pair[0] * s + y * c;
+                let wx1 = pair[1] * c - y * s;
+                let wy1 = pair[1] * s + y * c;
+                push_seg(space, xf.apply(wx0, wy0), xf.apply(wx1, wy1), color, 0.0);
+            }
+            y += step;
+        }
     }
 }

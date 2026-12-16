@@ -725,15 +725,18 @@ struct DocxSession {
     search: String,
     matching_paragraphs: Option<Vec<usize>>,
     zoom: f32,
+    textures: Vec<Option<egui::TextureHandle>>,
 }
 
 impl DocxSession {
     fn new(document: super::docx_preview::Document) -> Self {
+        let img_count = document.images.len();
         Self {
             document,
             search: String::new(),
             matching_paragraphs: None,
             zoom: 1.0,
+            textures: vec![None; img_count],
         }
     }
 }
@@ -2450,11 +2453,44 @@ impl Shell {
         let sheet = &workbook.sheets[selected_sheet];
         let view = &mut views[selected_sheet];
 
-        if workbook_clipped || sheet.clipped {
-            ui.weak(
-                "Partial workbook preview: one or more sheet, cell, or text limits were reached.",
-            );
-        }
+        let (cell_addr, cell_preview) = if let Some(sel) = view.selection {
+            let (r, c) = sel.anchor;
+            let addr = format!("{}{}", spreadsheet_column_name(c), r + 1);
+            let val = sheet.cell(r, c).replace('\n', " | ");
+            (addr, val)
+        } else {
+            (String::new(), String::new())
+        };
+        egui::Frame::new()
+            .fill(p.panel)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .inner_margin(egui::Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let addr_text = if cell_addr.is_empty() {
+                        "--".to_owned()
+                    } else {
+                        cell_addr
+                    };
+                    ui.add_sized(
+                        [54.0, 18.0],
+                        egui::Label::new(RichText::new(addr_text).strong().color(p.primary)),
+                    );
+                    ui.separator();
+                    ui.label(RichText::new("fx").italics().color(p.secondary));
+                    ui.add(
+                        egui::Label::new(RichText::new(cell_preview).color(p.primary)).truncate(),
+                    );
+                    if workbook_clipped || sheet.clipped {
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.weak("Partial");
+                            },
+                        );
+                    }
+                });
+            });
 
         let visible_rows: Vec<usize> = (0..sheet.rows.len())
             .filter(|row| !view.hidden_rows.contains(row))
@@ -3215,55 +3251,107 @@ impl Shell {
                                             }
                                             ui.add_space(4.0 * zoom);
                                         }
-                                        super::docx_preview::DocBlock::Table(rows) => {
-                                            let cols =
-                                                rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
-                                            let col_w =
-                                                ((doc_width - 16.0) / cols as f32).max(40.0);
+                                        super::docx_preview::DocBlock::Image(img_idx) => {
+                                            if let Some(img) = session.document.images.get(*img_idx)
+                                            {
+                                                if session.textures[*img_idx].is_none() {
+                                                    let ci =
+                                                        egui::ColorImage::from_rgba_unmultiplied(
+                                                            [img.width, img.height],
+                                                            &img.rgba,
+                                                        );
+                                                    session.textures[*img_idx] =
+                                                        Some(ui.ctx().load_texture(
+                                                            format!("docx-img-{index}-{img_idx}"),
+                                                            ci,
+                                                            egui::TextureOptions::LINEAR,
+                                                        ));
+                                                }
+                                                if let Some(tex) = &session.textures[*img_idx] {
+                                                    let max_w = (doc_width - 24.0).max(120.0);
+                                                    let w = (img.width as f32 * zoom).min(max_w);
+                                                    let h = w
+                                                        * (img.height as f32
+                                                            / img.width.max(1) as f32);
+                                                    ui.add_space(6.0 * zoom);
+                                                    ui.image((tex.id(), egui::vec2(w, h)));
+                                                    ui.add_space(6.0 * zoom);
+                                                }
+                                            }
+                                        }
+                                        super::docx_preview::DocBlock::Table { col_widths, rows } => {
+                                            let cols = if !col_widths.is_empty() {
+                                                col_widths.len()
+                                            } else {
+                                                rows.iter()
+                                                    .map(|r| r.iter().map(|c| c.span).sum::<usize>())
+                                                    .max()
+                                                    .unwrap_or(1)
+                                                    .max(1)
+                                            };
+                                            let usable = (doc_width - 16.0).max(120.0);
+                                            let widths: Vec<f32> = if col_widths.len() == cols {
+                                                let sum: f32 =
+                                                    col_widths.iter().sum::<f32>().max(1.0);
+                                                col_widths
+                                                    .iter()
+                                                    .map(|&w| (w / sum * usable).max(24.0))
+                                                    .collect()
+                                            } else {
+                                                vec![(usable / cols as f32).max(32.0); cols]
+                                            };
                                             ui.add_space(6.0 * zoom);
-                                            egui::Grid::new(("docx_tbl", index, b_idx))
-                                                .spacing([0.0, 0.0])
-                                                .show(ui, |ui| {
-                                                    for (r_idx, r) in rows.iter().enumerate() {
-                                                        for c_idx in 0..cols {
-                                                            let cell = r
-                                                                .get(c_idx)
-                                                                .map(String::as_str)
-                                                                .unwrap_or("");
-                                                            egui::Frame::new()
-                                                                .fill(if r_idx == 0 {
-                                                                    table_header_bg
-                                                                } else {
-                                                                    paper_bg
-                                                                })
-                                                                .stroke(egui::Stroke::new(
-                                                                    1.0,
-                                                                    paper_border,
-                                                                ))
-                                                                .inner_margin(
-                                                                    egui::Margin::symmetric(6, 4),
+                                            for (r_idx, r) in rows.iter().enumerate() {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing =
+                                                        egui::vec2(0.0, 0.0);
+                                                    let mut col_cursor = 0_usize;
+                                                    for cell in r {
+                                                        let span = cell.span.max(1);
+                                                        let cw: f32 = (col_cursor
+                                                            ..(col_cursor + span).min(widths.len()))
+                                                            .map(|ci| widths[ci])
+                                                            .sum::<f32>()
+                                                            .max(24.0);
+                                                        col_cursor += span;
+                                                        let bg = if let Some([cr, cg, cb]) =
+                                                            cell.fill
+                                                        {
+                                                            Color32::from_rgb(cr, cg, cb)
+                                                        } else if r_idx == 0 {
+                                                            table_header_bg
+                                                        } else {
+                                                            paper_bg
+                                                        };
+                                                        egui::Frame::new()
+                                                            .fill(bg)
+                                                            .stroke(egui::Stroke::new(
+                                                                1.0,
+                                                                paper_border,
+                                                            ))
+                                                            .inner_margin(egui::Margin::symmetric(
+                                                                6, 4,
+                                                            ))
+                                                            .show(ui, |ui| {
+                                                                ui.set_min_width(cw);
+                                                                ui.set_max_width(cw);
+                                                                let mut rt = egui::RichText::new(
+                                                                    &cell.text,
                                                                 )
-                                                                .show(ui, |ui| {
-                                                                    ui.set_min_width(col_w);
-                                                                    ui.set_max_width(col_w);
-                                                                    let mut rt = egui::RichText::new(
-                                                                        cell,
-                                                                    )
-                                                                    .size(12.0 * zoom)
-                                                                    .color(paper_ink);
-                                                                    if r_idx == 0 {
-                                                                        rt = rt.strong();
-                                                                    }
-                                                                    ui.add(
-                                                                        egui::Label::new(rt)
-                                                                            .wrap()
-                                                                            .selectable(true),
-                                                                    );
-                                                                });
-                                                        }
-                                                        ui.end_row();
+                                                                .size(12.0 * zoom)
+                                                                .color(paper_ink);
+                                                                if r_idx == 0 {
+                                                                    rt = rt.strong();
+                                                                }
+                                                                ui.add(
+                                                                    egui::Label::new(rt)
+                                                                        .wrap()
+                                                                        .selectable(true),
+                                                                );
+                                                            });
                                                     }
                                                 });
+                                            }
                                             ui.add_space(8.0 * zoom);
                                         }
                                     }
@@ -4641,6 +4729,9 @@ impl Shell {
     ) {
         self.raster_cpu_images.insert(page, Arc::new(image));
     }
+    pub(super) fn document_path(&self, index: usize) -> Option<&Path> {
+        self.documents.get(&index).map(|d| d.path.as_path())
+    }
     pub(super) fn is_html(&self, index: usize) -> bool {
         self.documents.get(&index).is_some_and(|d| {
             d.path
@@ -5058,13 +5149,18 @@ impl Probe {
         self.shell.poll_copy();
         self.shell.poll_delete();
         let p = self.shell.theme.palette();
-        if ui.input(|i| i.key_pressed(egui::Key::F11)) {
+        if ui.input(|i| i.key_pressed(egui::Key::F11))
+            || (self.shell.full
+                && self.shell.markup.tool.is_none()
+                && ui.input(|i| i.key_pressed(egui::Key::Escape)))
+        {
             self.shell.full = !self.shell.full;
         }
-        egui::Panel::top("menu")
-            .resizable(false)
-            .frame(frame(p.panel))
-            .show(ui, |ui| {
+        if !self.shell.full {
+            egui::Panel::top("menu")
+                .resizable(false)
+                .frame(frame(p.panel))
+                .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.menu_button("File", |ui| {
                         if ui.button("Close active tab").clicked() {
@@ -5098,7 +5194,8 @@ impl Probe {
                     });
                 });
             });
-        if self.shell.ribbon {
+        }
+        if self.shell.ribbon && !self.shell.full {
             egui::Panel::top("ribbon")
                 .resizable(false)
                 .frame(egui::Frame::new().fill(p.ribbon))
@@ -5431,99 +5528,109 @@ impl Probe {
                     );
                 });
         }
-        egui::Panel::bottom("status")
-            .resizable(false)
-            .frame(frame(p.panel))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Ready").color(p.success));
-                    ui.separator();
-                    ui.weak("Read-only preview");
-                    if self
-                        .shell
-                        .pending_raster
-                        .as_ref()
-                        .is_some_and(|p| !p.discarded)
-                    {
-                        ui.weak("Loading preview…");
-                        if ui.small_button("Cancel").clicked() {
-                            self.shell.discard_raster();
-                        }
-                    }
-                    if self.shell.preview_error.is_some() {
-                        if ui.button("Preview failed — Details").clicked() {
-                            self.shell.error_details_open = true;
-                        }
-                        if ui.button("Copy error").clicked() {
-                            if let Some(error) = &self.shell.preview_error {
-                                ui.ctx().copy_text(error.clone());
+        if !self.shell.full {
+            egui::Panel::bottom("status")
+                .resizable(false)
+                .frame(frame(p.panel))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Ready").color(p.success));
+                        ui.separator();
+                        ui.weak("Read-only preview");
+                        if self
+                            .shell
+                            .pending_raster
+                            .as_ref()
+                            .is_some_and(|p| !p.discarded)
+                        {
+                            ui.weak("Loading preview…");
+                            if ui.small_button("Cancel").clicked() {
+                                self.shell.discard_raster();
                             }
                         }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.weak("M0 feasibility • not production");
+                        if self.shell.preview_error.is_some() {
+                            if ui.button("Preview failed — Details").clicked() {
+                                self.shell.error_details_open = true;
+                            }
+                            if ui.button("Copy error").clicked() {
+                                if let Some(error) = &self.shell.preview_error {
+                                    ui.ctx().copy_text(error.clone());
+                                }
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.weak("M0 feasibility • not production");
+                        });
                     });
                 });
-            });
-        egui::Panel::left("activity")
-            .exact_size(42.0)
-            .resizable(false)
-            .frame(frame(p.activity))
-            .show(ui, |ui| {
-                if icon_button(
-                    ui,
-                    Glyph::Explorer,
-                    "Explorer",
-                    self.shell.nav && !self.shell.favorites,
-                    egui::vec2(37.0, 36.0),
-                    p.activity_selected,
-                    p.activity_indicator,
-                )
-                .clicked()
-                {
-                    if self.shell.nav && !self.shell.favorites {
-                        self.shell.nav = false;
-                    } else {
-                        self.shell.nav = true;
-                        self.shell.favorites = false;
-                    }
-                }
-                if icon_button(
-                    ui,
-                    Glyph::Favorites,
-                    "Favorites",
-                    self.shell.nav && self.shell.favorites,
-                    egui::vec2(37.0, 36.0),
-                    p.activity_selected,
-                    p.activity_indicator,
-                )
-                .clicked()
-                {
-                    if self.shell.nav && self.shell.favorites {
-                        self.shell.nav = false;
-                    } else {
-                        self.shell.nav = true;
-                        self.shell.favorites = true;
-                    }
-                }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    ui.add_space(6.0);
+            egui::Panel::left("activity")
+                .exact_size(42.0)
+                .resizable(false)
+                .frame(frame(p.activity))
+                .show(ui, |ui| {
                     if icon_button(
                         ui,
-                        Glyph::Inspector,
-                        "Inspector",
-                        self.shell.inspector,
+                        Glyph::Explorer,
+                        "Explorer",
+                        self.shell.nav && !self.shell.favorites,
                         egui::vec2(37.0, 36.0),
                         p.activity_selected,
                         p.activity_indicator,
                     )
                     .clicked()
                     {
-                        self.shell.inspector = !self.shell.inspector;
+                        if self.shell.nav && !self.shell.favorites {
+                            self.shell.nav = false;
+                        } else {
+                            self.shell.nav = true;
+                            self.shell.favorites = false;
+                        }
+                    }
+                    if icon_button(
+                        ui,
+                        Glyph::Favorites,
+                        "Favorites",
+                        self.shell.nav && self.shell.favorites,
+                        egui::vec2(37.0, 36.0),
+                        p.activity_selected,
+                        p.activity_indicator,
+                    )
+                    .clicked()
+                    {
+                        if self.shell.nav && self.shell.favorites {
+                            self.shell.nav = false;
+                        } else {
+                            self.shell.nav = true;
+                            self.shell.favorites = true;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                        ui.add_space(6.0);
+                        if icon_button(
+                            ui,
+                            Glyph::Inspector,
+                            "Inspector",
+                            self.shell.inspector,
+                            egui::vec2(37.0, 36.0),
+                            p.activity_selected,
+                            p.activity_indicator,
+                        )
+                        .clicked()
+                        {
+                            self.shell.inspector = !self.shell.inspector;
+                        }
+                    });
+                });
+        } else {
+            egui::Area::new(egui::Id::new("exit-full-screen"))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, 10.0))
+                .show(ui.ctx(), |ui| {
+                    if ui.button("Exit Full Screen (F11)").clicked() {
+                        self.shell.full = false;
                     }
                 });
-            });
-        if self.shell.nav {
+        }
+        if self.shell.nav && !self.shell.full {
             egui::Panel::left("explorer")
                 .default_size(246.0)
                 .size_range(150.0..=380.0)
@@ -6034,7 +6141,7 @@ impl Probe {
                     });
                 });
         }
-        if self.shell.inspector {
+        if self.shell.inspector && !self.shell.full {
             egui::Panel::right("inspector")
                 .default_size(260.0)
                 .size_range(150.0..=380.0)

@@ -9,7 +9,6 @@ pub(super) enum Tool {
     Frame,
     Circle,
     Arrow,
-    Highlight,
     TextBox,
     Screenshot,
 }
@@ -19,13 +18,11 @@ enum MarkKind {
     Rectangle,
     Circle,
     Arrow,
-    Highlight,
     TextBox {
         text: String,
         has_arrow: bool,
         font_size: f32,
         box_size: egui::Vec2,
-        bg_color: Color32,
         text_color: Color32,
     },
     Image(egui::TextureHandle),
@@ -37,6 +34,10 @@ struct MarkItem {
     end: Pos2,
     kind: MarkKind,
     color: Color32,
+    stroke_enabled: bool,
+    fill_enabled: bool,
+    fill_color: Color32,
+    fill_opacity: u8,
     stroke_width: f32,
     opacity: u8,
 }
@@ -186,6 +187,10 @@ impl Markup {
             end: egui::pos2(0.1 + box_w, 0.1 + box_h),
             kind: MarkKind::Image(tex),
             color: Color32::WHITE,
+            stroke_enabled: true,
+            fill_enabled: false,
+            fill_color: Color32::from_rgb(255, 218, 0),
+            fill_opacity: 128,
             stroke_width: 1.5,
             opacity: 255,
         };
@@ -212,7 +217,6 @@ impl Markup {
             (Tool::Frame, "Rect", "Draw rectangle markup"),
             (Tool::Circle, "Circle", "Draw circle/ellipse markup"),
             (Tool::Arrow, "Arrow", "Draw arrow markup"),
-            (Tool::Highlight, "Highlight", "Highlight rectangular area"),
             (Tool::TextBox, "Text", "Draw text box with movable arrow"),
             (Tool::Screenshot, "Shot", "Capture a region to paste onto PDF/Image"),
         ] {
@@ -270,15 +274,37 @@ impl Markup {
                 ui.separator();
                 if !matches!(item.kind, MarkKind::Image(_)) {
                     ui.horizontal(|ui| {
-                        ui.label("Border / Line");
+                        ui.checkbox(&mut item.stroke_enabled, "Border");
                         ui.color_edit_button_srgba(&mut item.color);
                     });
+                    if item.stroke_enabled {
+                        ui.horizontal(|ui| {
+                            ui.label("Thickness");
+                            ui.add(egui::Slider::new(&mut item.stroke_width, 1.0..=10.0));
+                        });
+                    }
                 }
-                if !matches!(item.kind, MarkKind::Highlight | MarkKind::Image(_)) {
+                if matches!(
+                    item.kind,
+                    MarkKind::Rectangle | MarkKind::Circle | MarkKind::TextBox { .. }
+                ) {
                     ui.horizontal(|ui| {
-                        ui.label("Thickness");
-                        ui.add(egui::Slider::new(&mut item.stroke_width, 1.0..=10.0));
+                        ui.checkbox(&mut item.fill_enabled, "Fill");
+                        ui.color_edit_button_srgba(&mut item.fill_color);
                     });
+                    if item.fill_enabled {
+                        let mut fop = (item.fill_opacity as f32 / 255.0 * 100.0).round();
+                        ui.horizontal(|ui| {
+                            ui.label("Fill Opacity");
+                            if ui
+                                .add(egui::Slider::new(&mut fop, 5.0..=100.0).suffix("%"))
+                                .changed()
+                            {
+                                item.fill_opacity =
+                                    ((fop / 100.0) * 255.0).round().clamp(10.0, 255.0) as u8;
+                            }
+                        });
+                    }
                 }
                 let mut op = (item.opacity as f32 / 255.0 * 100.0).round();
                 ui.horizontal(|ui| {
@@ -294,15 +320,10 @@ impl Markup {
                     text,
                     has_arrow,
                     font_size,
-                    bg_color,
                     text_color,
                     ..
                 } = &mut item.kind
                 {
-                    ui.horizontal(|ui| {
-                        ui.label("Background");
-                        ui.color_edit_button_srgba(bg_color);
-                    });
                     ui.horizontal(|ui| {
                         ui.label("Text Color");
                         ui.color_edit_button_srgba(text_color);
@@ -353,31 +374,62 @@ impl Markup {
         if rect.width() <= 0.002 && rect.height() <= 0.002 {
             return;
         }
-        let (kind, color, opacity) = match tool {
-            Tool::Frame => (MarkKind::Rectangle, self.default_color, self.default_opacity),
-            Tool::Circle => (MarkKind::Circle, self.default_color, self.default_opacity),
-            Tool::Arrow => (MarkKind::Arrow, self.default_color, self.default_opacity),
-            Tool::Highlight => (MarkKind::Highlight, Color32::from_rgb(255, 218, 0), 85),
-            Tool::TextBox => (
-                MarkKind::TextBox {
-                    text: "Note".to_owned(),
-                    has_arrow: true,
-                    font_size: self.default_font_size,
-                    box_size: egui::vec2(0.18, 0.06),
-                    bg_color: Color32::from_rgb(32, 34, 38),
-                    text_color: Color32::WHITE,
-                },
-                self.default_color,
-                235,
-            ),
-            Tool::Select | Tool::Screenshot => return,
-        };
+        let (kind, color, stroke_enabled, fill_enabled, fill_color, fill_opacity, opacity) =
+            match tool {
+                Tool::Frame => (
+                    MarkKind::Rectangle,
+                    self.default_color,
+                    true,
+                    false,
+                    Color32::from_rgb(255, 218, 0),
+                    128,
+                    self.default_opacity,
+                ),
+                Tool::Circle => (
+                    MarkKind::Circle,
+                    self.default_color,
+                    true,
+                    false,
+                    Color32::from_rgb(255, 218, 0),
+                    128,
+                    self.default_opacity,
+                ),
+                Tool::Arrow => (
+                    MarkKind::Arrow,
+                    self.default_color,
+                    true,
+                    false,
+                    Color32::from_rgb(255, 218, 0),
+                    128,
+                    self.default_opacity,
+                ),
+                Tool::TextBox => (
+                    MarkKind::TextBox {
+                        text: "Note".to_owned(),
+                        has_arrow: true,
+                        font_size: self.default_font_size,
+                        box_size: egui::vec2(0.18, 0.06),
+                        text_color: Color32::from_rgb(25, 28, 34),
+                    },
+                    Color32::from_rgb(220, 45, 45),
+                    true,
+                    true,
+                    Color32::WHITE,
+                    245,
+                    255,
+                ),
+                Tool::Select | Tool::Screenshot => return,
+            };
         let list = self.marks.entry(page).or_default();
         list.push(MarkItem {
             start,
             end,
             kind,
             color,
+            stroke_enabled,
+            fill_enabled,
+            fill_color,
+            fill_opacity,
             stroke_width: self.default_stroke,
             opacity,
         });
@@ -472,48 +524,77 @@ impl Markup {
                 let r = Rect::from_two_pos(p0, p1);
                 let color = item.effective_color();
                 let stroke = Stroke::new(item.stroke_width, color);
+                let fill_rgba = Color32::from_rgba_unmultiplied(
+                    item.fill_color.r(),
+                    item.fill_color.g(),
+                    item.fill_color.b(),
+                    item.fill_opacity,
+                );
                 match &item.kind {
                     MarkKind::Rectangle => {
-                        painter.rect_stroke(r, 0.0, stroke, StrokeKind::Inside);
+                        if item.fill_enabled {
+                            painter.rect_filled(r, 0.0, fill_rgba);
+                        }
+                        if item.stroke_enabled {
+                            painter.rect_stroke(r, 0.0, stroke, StrokeKind::Inside);
+                        }
                     }
                     MarkKind::Circle => {
-                        painter.add(egui::Shape::ellipse_stroke(r.center(), r.size() * 0.5, stroke));
+                        if item.fill_enabled {
+                            painter.add(egui::Shape::ellipse_filled(
+                                r.center(),
+                                r.size() * 0.5,
+                                fill_rgba,
+                            ));
+                        }
+                        if item.stroke_enabled {
+                            painter.add(egui::Shape::ellipse_stroke(
+                                r.center(),
+                                r.size() * 0.5,
+                                stroke,
+                            ));
+                        }
                     }
                     MarkKind::Arrow => {
-                        painter.line_segment([p0, p1], stroke);
-                        draw_arrow_head(&painter, p0, p1, stroke);
-                    }
-                    MarkKind::Highlight => {
-                        painter.rect_filled(r, 0.0, color);
+                        if item.stroke_enabled {
+                            painter.line_segment([p0, p1], stroke);
+                            draw_arrow_head(&painter, p0, p1, stroke);
+                        }
                     }
                     MarkKind::TextBox {
                         text,
                         has_arrow,
                         font_size,
-                        bg_color,
                         text_color,
                         ..
                     } => {
                         let box_rect = item.text_box_view_rect(surface, turns);
                         if *has_arrow {
-                            let anchor = box_rect.left_center();
+                            let candidates = [
+                                box_rect.left_center(),
+                                box_rect.right_center(),
+                                box_rect.center_top(),
+                                box_rect.center_bottom(),
+                            ];
+                            let anchor = candidates
+                                .into_iter()
+                                .min_by(|a, b| a.distance(p0).total_cmp(&b.distance(p0)))
+                                .unwrap_or_else(|| box_rect.left_center());
                             painter.line_segment([anchor, p0], stroke);
                             draw_arrow_head(&painter, anchor, p0, stroke);
                         }
-                        let fill_bg = Color32::from_rgba_unmultiplied(
-                            bg_color.r(),
-                            bg_color.g(),
-                            bg_color.b(),
-                            item.opacity,
-                        );
                         let fg_text = Color32::from_rgba_unmultiplied(
                             text_color.r(),
                             text_color.g(),
                             text_color.b(),
                             item.opacity,
                         );
-                        painter.rect_filled(box_rect, 3.0, fill_bg);
-                        painter.rect_stroke(box_rect, 3.0, stroke, StrokeKind::Inside);
+                        if item.fill_enabled {
+                            painter.rect_filled(box_rect, 3.0, fill_rgba);
+                        }
+                        if item.stroke_enabled {
+                            painter.rect_stroke(box_rect, 3.0, stroke, StrokeKind::Inside);
+                        }
                         painter.with_clip_rect(box_rect.shrink(4.0)).text(
                             box_rect.left_top() + egui::vec2(5.0, 4.0),
                             egui::Align2::LEFT_TOP,
@@ -608,13 +689,6 @@ impl Markup {
                         Tool::Arrow | Tool::TextBox => {
                             painter.line_segment([p0, cur], preview_stroke);
                             draw_arrow_head(&painter, p0, cur, preview_stroke);
-                        }
-                        Tool::Highlight => {
-                            painter.rect_filled(
-                                r,
-                                0.0,
-                                Color32::from_rgba_unmultiplied(255, 218, 0, 82),
-                            );
                         }
                         Tool::Screenshot => {
                             painter.rect_filled(
