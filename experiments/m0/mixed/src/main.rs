@@ -726,51 +726,66 @@ fn show_ifc_view_pad(
             egui::Frame::popup(ui.style())
                 .inner_margin(egui::Margin::same(4))
                 .show(ui, |ui| {
+                    ui.set_min_size(egui::vec2(88.0, 88.0));
+                    ui.set_max_size(egui::vec2(88.0, 88.0));
                     egui::Grid::new(("ifc-view-pad-grid", index))
                         .spacing(egui::vec2(2.0, 2.0))
+                        .min_col_width(28.0)
+                        .max_col_width(28.0)
+                        .min_row_height(28.0)
                         .show(ui, |ui| {
                             for cell in 0..9 {
-                                if cell == 4 {
-                                    let label = view_pad_label(pose.frame);
-                                    let near = closest_axis_face(pose.frame.outward);
-                                    ui.add_sized(
-                                        [28.0, 28.0],
-                                        egui::Button::new(egui::RichText::new(label).size(10.5))
-                                            .selected(true)
-                                            .sense(egui::Sense::hover()),
-                                    )
-                                    .on_hover_text(format!(
-                                        "{} · near {}",
-                                        label,
-                                        near.label()
-                                    ));
-                                } else if let Some(target) = &targets[cell] {
-                                    let label = match cell {
-                                        0 => "↖",
-                                        2 => "↗",
-                                        6 => "↙",
-                                        8 => "↘",
-                                        _ => {
-                                            let face = closest_axis_face(target.frame.outward);
-                                            face.short()
-                                        }
-                                    };
-                                    let button = ui
-                                        .add_sized(
-                                            [28.0, 28.0],
-                                            egui::Button::new(
-                                                egui::RichText::new(label).size(11.0),
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(28.0, 28.0),
+                                    egui::Layout::centered_and_justified(
+                                        egui::Direction::LeftToRight,
+                                    ),
+                                    |ui| {
+                                        if cell == 4 {
+                                            let label = view_pad_label(pose.frame);
+                                            let near = closest_axis_face(pose.frame.outward);
+                                            ui.add_sized(
+                                                [28.0, 28.0],
+                                                egui::Button::new(
+                                                    egui::RichText::new(label).size(10.0),
+                                                )
+                                                .selected(true)
+                                                .sense(egui::Sense::hover()),
                                             )
-                                            .selected(view_snap_active(*pose, target.frame)),
-                                        )
-                                        .on_hover_text(&target.tooltip);
-                                    if button.clicked() {
-                                        pose.frame = target.frame;
-                                        changed = true;
-                                    }
-                                } else {
-                                    let _ = ui.allocate_space(egui::vec2(28.0, 28.0));
-                                }
+                                            .on_hover_text(format!(
+                                                "{} · near {}",
+                                                label,
+                                                near.label()
+                                            ));
+                                        } else if let Some(target) = &targets[cell] {
+                                            let label = match cell {
+                                                0 => "↖",
+                                                2 => "↗",
+                                                6 => "↙",
+                                                8 => "↘",
+                                                _ => {
+                                                    let face = closest_axis_face(target.frame.outward);
+                                                    face.short()
+                                                }
+                                            };
+                                            let button = ui
+                                                .add_sized(
+                                                    [28.0, 28.0],
+                                                    egui::Button::new(
+                                                        egui::RichText::new(label).size(10.5),
+                                                    )
+                                                    .selected(view_snap_active(*pose, target.frame)),
+                                                )
+                                                .on_hover_text(&target.tooltip);
+                                            if button.clicked() {
+                                                pose.frame = target.frame;
+                                                changed = true;
+                                            }
+                                        } else {
+                                            let _ = ui.allocate_space(egui::vec2(28.0, 28.0));
+                                        }
+                                    },
+                                );
                                 if cell % 3 == 2 {
                                     ui.end_row();
                                 }
@@ -1015,16 +1030,17 @@ fn show_raster(
     markup: &mut markup::Markup,
     page: markup::Page,
     active: bool,
-) -> (bool, f32, egui::Vec2) {
+) -> (bool, f32, egui::Vec2, Option<i32>) {
     let extent = raster_extent(native, turns);
     let available = ui.available_size().max(egui::vec2(1.0, 1.0));
     let fit_scale = raster_fit_scale(available, extent, fit);
     let (viewport, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
     let mut scale = fit_scale * zoom;
     let mut activate = false;
+    let mut page_step = None;
     if response.hovered() {
-        let wheel = ui.input(|input| input.smooth_scroll_delta.y);
-        if wheel.abs() > f32::EPSILON {
+        let (wheel, modifiers) = ui.input(|input| (input.smooth_scroll_delta, input.modifiers));
+        if modifiers.ctrl && wheel.y.abs() > f32::EPSILON {
             if let Some(anchor) = ui
                 .input(|input| input.pointer.hover_pos())
                 .filter(|p| viewport.contains(*p))
@@ -1036,11 +1052,27 @@ fn show_raster(
                     viewport,
                     fit_scale,
                     anchor,
-                    (wheel * 0.002).exp(),
+                    (wheel.y * 0.002).exp(),
                 );
                 scale = fit_scale * zoom;
                 activate = true;
             }
+        } else if wheel.y.abs() > f32::EPSILON || wheel.x.abs() > f32::EPSILON {
+            if modifiers.shift {
+                pan.x += wheel.y;
+            } else {
+                pan.x += wheel.x;
+                let max_pan_y = ((extent.y * scale - available.y) * 0.5).max(0.0);
+                let next_y = pan.y + wheel.y;
+                if wheel.y < -12.0 && pan.y <= -max_pan_y + 1.0 {
+                    page_step = Some(1);
+                } else if wheel.y > 12.0 && pan.y >= max_pan_y - 1.0 {
+                    page_step = Some(-1);
+                } else {
+                    pan.y = next_y.clamp(-max_pan_y, max_pan_y);
+                }
+            }
+            activate = true;
         }
     }
     if response.dragged_by(egui::PointerButton::Middle) {
@@ -1059,7 +1091,7 @@ fn show_raster(
             .interact_pointer_pos()
             .is_some_and(|point| image_rect.contains(point))
         && !marked;
-    (activate, zoom, pan)
+    (activate, zoom, pan, page_step)
 }
 
 impl Probe {
@@ -1382,6 +1414,23 @@ impl Probe {
             }
 
             let visible = view.visible.snapshot();
+            let cull_camera = camera_for_pose(view.pose, viewport);
+            let mut draw_mask = (*visible).clone();
+            for (&id, &bounds) in &view.bounds {
+                if let Some(parts) = view.parts.get(&id) {
+                    if let Some(projected) =
+                        entity_screen_bounds(&cull_camera, bounds, rect, pixels_per_point)
+                    {
+                        if !projected.intersects(rect) {
+                            for &part in parts {
+                                if let Some(flag) = draw_mask.get_mut(part) {
+                                    *flag = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let scene = Arc::clone(&view.scene);
             let pose = view.pose;
             ui.painter().add(egui::PaintCallback {
@@ -1434,7 +1483,7 @@ impl Probe {
                         .model
                         .iter()
                         .enumerate()
-                        .filter(|(part, _)| visible.get(*part).copied().unwrap_or(false))
+                        .filter(|(part, _)| draw_mask.get(*part).copied().unwrap_or(false))
                         .map(|(_, model_part)| model_part as &dyn td::Object);
                     target.render_partially(scissor, &camera, objects, &[]);
                 })),
@@ -1583,7 +1632,7 @@ impl Probe {
         }
         let page = self.shell.markup_page(index);
         let available = ui.available_size().max(egui::vec2(1.0, 1.0));
-        let (activate, zoom, pan) = show_raster(
+        let (activate, zoom, pan, page_step) = show_raster(
             ui,
             primary.0,
             primary.1,
@@ -1596,6 +1645,9 @@ impl Probe {
             self.active == index,
         );
         self.shell.set_raster_view(index, zoom, pan);
+        if let Some(step) = page_step {
+            self.shell.step_pdf_page(ui.ctx(), index, step);
+        }
         let required_width =
             pdf_render_target_width(primary.1, available, fit, zoom, turns, pixels_per_point);
         self.shell

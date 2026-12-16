@@ -215,6 +215,7 @@ pub(super) struct Shell {
     folder_rows: HashMap<PathBuf, Result<Vec<Entry>, String>>,
     sort: folder_tree::SortOptions,
     show_hidden: bool,
+    hidden_extensions: BTreeSet<String>,
     tree_epoch: u64,
     folder_error: Option<String>,
     error_details_open: bool,
@@ -684,6 +685,13 @@ fn rename_blocked(
         || pending.is_some_and(|job| affects(&job.path))
 }
 
+fn file_extension_key(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty())
+        .map_or_else(|| "(no ext)".to_owned(), |ext| format!(".{}", ext.to_ascii_lowercase()))
+}
+
 fn copy_path_action(ui: &mut egui::Ui, path: &Path) {
     if ui.button("Copy Path").clicked() {
         ui.ctx().copy_text(path.display().to_string());
@@ -770,6 +778,7 @@ impl Shell {
             folder_rows: HashMap::new(),
             sort: folder_tree::SortOptions::default(),
             show_hidden: false,
+            hidden_extensions: BTreeSet::new(),
             tree_epoch: 0,
             folder_error: None,
             error_details_open: false,
@@ -1969,6 +1978,10 @@ impl Shell {
                     .context_menu(|ui| self.folder_actions(ui, &path, true));
                 continue;
             }
+            if entry.kind == Kind::File && self.hidden_extensions.contains(&file_extension_key(&path))
+            {
+                continue;
+            }
             let preview = (self.demo && entry.kind == Kind::File)
                 .then(|| {
                     LABELS
@@ -2295,7 +2308,15 @@ impl Shell {
         let visible_columns: Vec<usize> = (0..sheet.columns)
             .filter(|column| !view.hidden_columns.contains(column))
             .collect();
-        let row_height = 25.0 * view.zoom;
+        if ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::C)) {
+            if let Some(selection) = view.selection {
+                if let Ok(text) = selection_tsv(sheet, selection) {
+                    ui.ctx().copy_text(text);
+                }
+            }
+        }
+        let p = self.theme.palette();
+        let row_height = (23.0 * view.zoom).round();
         let column_widths: Vec<f32> = visible_columns
             .iter()
             .map(|column| {
@@ -2306,26 +2327,49 @@ impl Shell {
                     * view.zoom
             })
             .collect();
-        let row_header = ROW_HEADER * view.zoom;
+        let row_header = (ROW_HEADER * view.zoom).round();
+        let grid_line = egui::Stroke::new(1.0, p.border);
+        let font_id = egui::FontId::proportional((12.0 * view.zoom).clamp(9.0, 20.0));
+        let header_font = egui::FontId::proportional((11.0 * view.zoom).clamp(8.5, 18.0));
         egui::ScrollArea::horizontal()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                 ui.set_min_width(row_header + column_widths.iter().sum::<f32>());
                 ui.horizontal(|ui| {
-                    ui.add_sized(egui::vec2(row_header, row_height), egui::Label::new(" "));
+                    let (corner, _) = ui.allocate_exact_size(
+                        egui::vec2(row_header, row_height),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(corner, 0.0, p.header);
+                    ui.painter().rect_stroke(corner, 0.0, grid_line, egui::StrokeKind::Inside);
                     for (&column, &column_width) in visible_columns.iter().zip(&column_widths) {
                         let label = spreadsheet_column_name(column);
                         let selected = view.selection.is_some_and(|range| {
                             let (_, left, _, right) = range.bounds();
                             (left..=right).contains(&column)
                         });
-                        if ui
-                            .add_sized(
-                                egui::vec2(column_width, row_height),
-                                egui::Button::selectable(selected, label),
-                            )
-                            .clicked()
-                        {
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(column_width, row_height),
+                            egui::Sense::click(),
+                        );
+                        let fill = if selected {
+                            p.selected
+                        } else if resp.hovered() {
+                            p.hover
+                        } else {
+                            p.header
+                        };
+                        ui.painter().rect_filled(rect, 0.0, fill);
+                        ui.painter().rect_stroke(rect, 0.0, grid_line, egui::StrokeKind::Inside);
+                        ui.painter().with_clip_rect(rect).text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            header_font.clone(),
+                            if selected { p.selected_text } else { p.primary },
+                        );
+                        if resp.clicked() {
                             let last_row = sheet.rows.len().saturating_sub(1);
                             view.selection = Some(CellRange::new((0, column), (last_row, column)));
                             interacted = true;
@@ -2335,16 +2379,48 @@ impl Shell {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show_rows(ui, row_height, visible_rows.len(), |ui, row_range| {
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                        let pointer_down = ui.input(|input| {
+                            input.pointer.button_down(egui::PointerButton::Primary)
+                        });
                         for display_row in row_range {
                             let row = visible_rows[display_row];
+                            let row_even = display_row % 2 == 1;
+                            let row_selected = view.selection.is_some_and(|range| {
+                                let (top, _, bottom, _) = range.bounds();
+                                (top..=bottom).contains(&row)
+                            });
                             ui.horizontal(|ui| {
-                                if ui
-                                    .add_sized(
-                                        egui::vec2(row_header, row_height),
-                                        egui::Button::selectable(false, (row + 1).to_string()),
-                                    )
-                                    .clicked()
-                                {
+                                let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
+                                    egui::vec2(row_header, row_height),
+                                    egui::Sense::click(),
+                                );
+                                let hdr_fill = if row_selected {
+                                    p.selected
+                                } else if hdr_resp.hovered() {
+                                    p.hover
+                                } else {
+                                    p.header
+                                };
+                                ui.painter().rect_filled(hdr_rect, 0.0, hdr_fill);
+                                ui.painter().rect_stroke(
+                                    hdr_rect,
+                                    0.0,
+                                    grid_line,
+                                    egui::StrokeKind::Inside,
+                                );
+                                ui.painter().with_clip_rect(hdr_rect).text(
+                                    hdr_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    (row + 1).to_string(),
+                                    header_font.clone(),
+                                    if row_selected {
+                                        p.selected_text
+                                    } else {
+                                        p.secondary
+                                    },
+                                );
+                                if hdr_resp.clicked() {
                                     let last_column = sheet.columns.saturating_sub(1);
                                     view.selection =
                                         Some(CellRange::new((row, 0), (row, last_column)));
@@ -2354,23 +2430,47 @@ impl Shell {
                                     visible_columns.iter().zip(&column_widths)
                                 {
                                     let value = sheet.cell(row, column);
-                                    let display = value.chars().take(80).collect::<String>();
-                                    let label = if value.chars().count() > 80 {
-                                        format!("{display}…")
-                                    } else {
-                                        display
-                                    };
                                     let selected = view
                                         .selection
                                         .is_some_and(|range| range.contains(row, column));
-                                    let response = ui
-                                        .add_sized(
-                                            egui::vec2(column_width, row_height),
-                                            egui::Button::selectable(selected, label)
-                                                .truncate()
-                                                .sense(egui::Sense::click_and_drag()),
-                                        )
-                                        .on_hover_text(value);
+                                    let (cell_rect, response) = ui.allocate_exact_size(
+                                        egui::vec2(column_width, row_height),
+                                        egui::Sense::click_and_drag(),
+                                    );
+                                    let cell_fill = if selected {
+                                        p.selected
+                                    } else if response.hovered() {
+                                        p.hover
+                                    } else if row_even {
+                                        p.panel
+                                    } else {
+                                        p.workspace
+                                    };
+                                    ui.painter().rect_filled(cell_rect, 0.0, cell_fill);
+                                    ui.painter().rect_stroke(
+                                        cell_rect,
+                                        0.0,
+                                        if selected {
+                                            egui::Stroke::new(1.0, p.accent)
+                                        } else {
+                                            grid_line
+                                        },
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    if !value.is_empty() {
+                                        let text_rect = cell_rect.shrink2(egui::vec2(5.0, 2.0));
+                                        ui.painter().with_clip_rect(text_rect).text(
+                                            egui::pos2(text_rect.left(), cell_rect.center().y),
+                                            egui::Align2::LEFT_CENTER,
+                                            value,
+                                            font_id.clone(),
+                                            if selected {
+                                                p.selected_text
+                                            } else {
+                                                p.primary
+                                            },
+                                        );
+                                    }
                                     if response.drag_started() {
                                         let shift = ui.input(|input| input.modifiers.shift);
                                         let anchor = if shift {
@@ -2384,11 +2484,7 @@ impl Shell {
                                             Some(CellRange::new(anchor, (row, column)));
                                         interacted = true;
                                     }
-                                    if response.hovered()
-                                        && ui.input(|input| {
-                                            input.pointer.button_down(egui::PointerButton::Primary)
-                                        })
-                                    {
+                                    if response.hovered() && pointer_down {
                                         if let Some(anchor) = view.drag_anchor {
                                             view.selection =
                                                 Some(CellRange::new(anchor, (row, column)));
@@ -2407,13 +2503,11 @@ impl Shell {
                                             Some(CellRange::new(anchor, (row, column)));
                                         interacted = true;
                                     }
-                                    if !ui.input(|input| {
-                                        input.pointer.button_down(egui::PointerButton::Primary)
-                                    }) {
-                                        view.drag_anchor = None;
-                                    }
                                 }
                             });
+                        }
+                        if !pointer_down {
+                            view.drag_anchor = None;
                         }
                     });
             });
@@ -2610,21 +2704,60 @@ impl Shell {
             .checked_add_signed(step)
             .filter(|&n| n < page.count)
     }
+    pub(super) fn step_pdf_page(&mut self, ctx: &egui::Context, tab: usize, step: i32) {
+        if self.pending_raster.is_some() {
+            return;
+        }
+        if let Some(index) = self.next_pdf_request(tab, step) {
+            if let Some(path) = self.documents.get(&tab).map(|doc| doc.path.clone()) {
+                self.start_raster(ctx, &path, PreviewKind::Pdf, RasterDestination::Page { tab, index });
+                if let Some(pan) = self.raster_pan.get_mut(&tab) {
+                    pan.y = 0.0;
+                }
+            }
+        }
+    }
     fn pdf_navigation(&mut self, ui: &mut egui::Ui, tab: usize) {
         let Some(page) = self.pdf_page(tab) else {
             return;
         };
         let mut go = None;
-        for (label, step) in [("Previous", -1), ("Next", 1)] {
+        let can_load = self.pending_raster.is_none();
+        if ui
+            .add_enabled(can_load && page.index > 0, egui::Button::new("|<"))
+            .on_hover_text("First page (Home)")
+            .clicked()
+        {
+            go = Some(0);
+        }
+        for (label, step) in [("Prev", -1), ("Next", 1)] {
             let dest = self.next_pdf_request(tab, step);
             if ui
-                .add_enabled(
-                    dest.is_some() && self.pending_raster.is_none(),
-                    egui::Button::new(label),
-                )
+                .add_enabled(dest.is_some() && can_load, egui::Button::new(label))
                 .clicked()
             {
                 go = dest;
+            }
+        }
+        if ui
+            .add_enabled(
+                can_load && page.index + 1 < page.count,
+                egui::Button::new(">|"),
+            )
+            .on_hover_text("Last page (End)")
+            .clicked()
+        {
+            go = Some(page.count.saturating_sub(1));
+        }
+        if can_load {
+            if ui.input(|i| i.key_pressed(egui::Key::PageDown)) {
+                if let Some(dest) = self.next_pdf_request(tab, 1) {
+                    go = Some(dest);
+                }
+            } else if ui.input(|i| i.key_pressed(egui::Key::PageUp)) {
+                if let Some(dest) = self.next_pdf_request(tab, -1) {
+                    go = Some(dest);
+                }
             }
         }
         ui.label(format!("Page {} / {}", page.index + 1, page.count));
@@ -3141,6 +3274,14 @@ impl Shell {
         if ui.button("Zoom −").clicked() {
             self.change_zoom(index, Some(1.0 / 1.2));
         }
+        let pct = format!("{:.0}%", self.raster_zoom(index) * 100.0);
+        if ui
+            .button(pct)
+            .on_hover_text("Reset zoom to 100%")
+            .clicked()
+        {
+            self.change_zoom(index, None);
+        }
     }
     fn open(&mut self, active: &mut usize, index: usize, new_tab: bool) {
         self.discard_raster();
@@ -3438,6 +3579,9 @@ impl Probe {
                         .is_some_and(|p| !p.discarded)
                     {
                         ui.weak("Loading preview…");
+                        if ui.small_button("Cancel").clicked() {
+                            self.shell.discard_raster();
+                        }
                     }
                     if self.shell.preview_error.is_some() {
                         if ui.button("Preview failed — Details").clicked() {
@@ -3637,11 +3781,8 @@ impl Probe {
                     if let Some(err) = &self.shell.folder_error {
                         ui.label(err);
                     }
-                    if let Some(err) = &self.shell.preview_error {
-                        ui.label(err);
-                    }
                     ui.horizontal(|ui| {
-                        let width = (ui.available_width() - 48.0).max(40.0);
+                        let width = (ui.available_width() - 96.0).max(40.0);
                         let field = ui.add(
                             egui::TextEdit::singleline(&mut self.shell.search)
                                 .hint_text("Search current folder")
@@ -3651,6 +3792,42 @@ impl Probe {
                             self.shell.clear_selection();
                             self.shell.start_search();
                         }
+                        let filter_label = if self.shell.hidden_extensions.is_empty() {
+                            "Filter"
+                        } else {
+                            "Filter*"
+                        };
+                        ui.menu_button(filter_label, |ui| {
+                            let mut exts = BTreeSet::new();
+                            if let Some(Ok(entries)) =
+                                self.shell.folder_rows.get(&self.shell.folder)
+                            {
+                                for entry in entries {
+                                    if entry.kind == Kind::File {
+                                        exts.insert(file_extension_key(&entry.path));
+                                    }
+                                }
+                            }
+                            if ui.button("Show all extensions").clicked() {
+                                self.shell.hidden_extensions.clear();
+                                ui.close();
+                            }
+                            ui.separator();
+                            if exts.is_empty() {
+                                ui.weak("No files in current folder");
+                            } else {
+                                for ext in exts {
+                                    let mut shown = !self.shell.hidden_extensions.contains(&ext);
+                                    if ui.checkbox(&mut shown, &ext).changed() {
+                                        if shown {
+                                            self.shell.hidden_extensions.remove(&ext);
+                                        } else {
+                                            self.shell.hidden_extensions.insert(ext);
+                                        }
+                                    }
+                                }
+                            }
+                        });
                         ui.menu_button("Sort", |ui| {
                             ui.label("Sort by");
                             for (by, label) in [
@@ -3769,13 +3946,6 @@ impl Probe {
                             }
                         }
                     });
-                    if let Some(job) = self.shell.pending_raster.as_ref() {
-                        if job.discarded {
-                            ui.weak("Finishing discarded preview request…");
-                        } else if ui.small_button("Discard pending preview").clicked() {
-                            self.shell.discard_raster();
-                        }
-                    }
                     ui.separator();
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -3904,9 +4074,12 @@ impl Probe {
                                     let class = view
                                         .entities
                                         .get(&id)
-                                        .map_or("Unclassified", |entity| entity.ifc_type.as_str())
-                                        .to_owned();
-                                    categories.entry(class).or_default().push(id);
+                                        .map_or("Unclassified", |entity| entity.ifc_type.as_str());
+                                    if let Some(list) = categories.get_mut(class) {
+                                        list.push(id);
+                                    } else {
+                                        categories.insert(class.to_owned(), vec![id]);
+                                    }
                                 }
                                 for (class, ids) in categories {
                                     let category_parts: Vec<usize> = ids
