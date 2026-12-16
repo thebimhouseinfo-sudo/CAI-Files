@@ -13,7 +13,7 @@ const MAX_SEGMENTS_PER_SPACE: usize = 250_000;
 pub(super) struct CadSpace {
     pub name: String,
     pub is_model: bool,
-    pub segments: Vec<([f32; 2], [f32; 2], Color32)>,
+    pub segments: Vec<([f32; 2], [f32; 2], Color32, f32)>,
     pub wipeouts: Vec<Vec<[f32; 2]>>,
     pub texts: Vec<([f32; 2], f32, f32, String, Color32)>,
     pub min: [f32; 2],
@@ -99,7 +99,7 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                     let scale = ((vp.width * 0.9) / mw).min((vp.height * 0.9) / mh);
                     let half_w = vp.width * 0.5;
                     let half_h = vp.height * 0.5;
-                    for &(a, b, color) in &model_segments {
+                    for &(a, b, color, dash) in &model_segments {
                         let ax = vp.center.x + (f64::from(a[0]) - mcx) * scale;
                         let ay = vp.center.y + (f64::from(a[1]) - mcy) * scale;
                         let bx = vp.center.x + (f64::from(b[0]) - mcx) * scale;
@@ -109,7 +109,13 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                             && (bx - vp.center.x).abs() <= half_w
                             && (by - vp.center.y).abs() <= half_h
                         {
-                            push_seg(&mut space, [ax as f32, ay as f32], [bx as f32, by as f32], color);
+                            push_seg(
+                                &mut space,
+                                [ax as f32, ay as f32],
+                                [bx as f32, by as f32],
+                                color,
+                                dash * scale as f32,
+                            );
                         }
                     }
                 }
@@ -124,20 +130,98 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
     })
 }
 
-fn aci_color(color: acadrust::Color) -> Color32 {
-    if let Some((r, g, b)) = color.rgb() {
+fn effective_layer<'a>(entity_layer: &'a str, parent_layer: &'a str) -> &'a str {
+    if (entity_layer.is_empty() || entity_layer == "0") && !parent_layer.is_empty() {
+        parent_layer
+    } else {
+        entity_layer
+    }
+}
+
+fn is_layer_hidden(doc: &CadDocument, layer_name: &str) -> bool {
+    doc.layers
+        .get(layer_name)
+        .is_some_and(|l| l.flags.off || l.flags.frozen)
+}
+
+fn is_entity_hidden(
+    doc: &CadDocument,
+    common: &acadrust::entities::EntityCommon,
+    parent_layer: &str,
+) -> bool {
+    if common.invisible {
+        return true;
+    }
+    is_layer_hidden(doc, effective_layer(&common.layer, parent_layer))
+}
+
+fn resolve_entity_color(
+    doc: &CadDocument,
+    common: &acadrust::entities::EntityCommon,
+    parent_layer: &str,
+) -> Color32 {
+    if let Some((r, g, b)) = common.color.rgb() {
         return Color32::from_rgb(r, g, b);
     }
-    match color.index().unwrap_or(7) {
+    let idx = common.color.index().unwrap_or(256);
+    let resolved_idx = if idx == 256 || idx == 0 {
+        let layer_name = effective_layer(&common.layer, parent_layer);
+        doc.layers
+            .get(layer_name)
+            .and_then(|l| l.color.index())
+            .unwrap_or(7)
+    } else {
+        idx
+    };
+    aci_index_to_color(resolved_idx)
+}
+
+fn aci_index_to_color(index: u16) -> Color32 {
+    match index {
         1 => Color32::from_rgb(235, 85, 85),
         2 => Color32::from_rgb(235, 215, 80),
         3 => Color32::from_rgb(90, 210, 110),
         4 => Color32::from_rgb(80, 215, 220),
         5 => Color32::from_rgb(95, 145, 240),
         6 => Color32::from_rgb(215, 110, 225),
-        8 | 9 => Color32::from_rgb(145, 152, 162),
+        7 => Color32::from_rgb(215, 222, 232),
+        8 => Color32::from_rgb(130, 138, 148),
+        9 => Color32::from_rgb(175, 182, 192),
+        10..=19 => Color32::from_rgb(230, 95, 85),
+        20..=29 => Color32::from_rgb(235, 140, 75),
+        30..=49 => Color32::from_rgb(235, 185, 75),
+        50..=69 => Color32::from_rgb(175, 225, 85),
+        70..=109 => Color32::from_rgb(85, 205, 125),
+        110..=139 => Color32::from_rgb(85, 205, 205),
+        140..=179 => Color32::from_rgb(95, 155, 235),
+        180..=219 => Color32::from_rgb(185, 115, 230),
+        220..=249 => Color32::from_rgb(225, 115, 175),
+        250..=255 => {
+            let v = 70 + ((index - 250) as u8) * 32;
+            Color32::from_rgb(v, v, v)
+        }
         _ => Color32::from_rgb(215, 222, 232),
     }
+}
+
+fn resolve_dash_world(doc: &CadDocument, common: &acadrust::entities::EntityCommon) -> f32 {
+    let lt = common.linetype.trim().to_ascii_uppercase();
+    let dashed = !lt.is_empty()
+        && lt != "CONTINUOUS"
+        && lt != "BYLAYER"
+        && lt != "BYBLOCK";
+    if !dashed {
+        return 0.0;
+    }
+    let scale = (common.linetype_scale * doc.header.linetype_scale.max(0.01)).max(0.05);
+    let base = if lt.contains("DOT") {
+        2.0
+    } else if lt.contains("CENTER") || lt.contains("PHANTOM") {
+        10.0
+    } else {
+        6.0
+    };
+    (base * scale) as f32
 }
 
 fn clean_mtext(raw: &str) -> String {
@@ -259,7 +343,7 @@ fn extract_space(
     let xf = Xform2::identity();
     for entity in doc.entities_in_block(block_name) {
         *total_entities += 1;
-        collect_entity(doc, entity, xf, 0, &mut space);
+        collect_entity(doc, entity, xf, "", 0, &mut space);
         if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
             break;
         }
@@ -271,7 +355,7 @@ fn extract_space(
     space
 }
 
-fn push_seg(space: &mut CadSpace, a: [f32; 2], b: [f32; 2], color: Color32) {
+fn push_seg(space: &mut CadSpace, a: [f32; 2], b: [f32; 2], color: Color32, dash: f32) {
     if !a[0].is_finite() || !a[1].is_finite() || !b[0].is_finite() || !b[1].is_finite() {
         return;
     }
@@ -284,42 +368,50 @@ fn push_seg(space: &mut CadSpace, a: [f32; 2], b: [f32; 2], color: Color32) {
         space.max[0] = space.max[0].max(p[0]);
         space.max[1] = space.max[1].max(p[1]);
     }
-    space.segments.push((a, b, color));
+    space.segments.push((a, b, color, dash));
 }
 
 fn collect_entity(
     doc: &CadDocument,
     entity: &EntityType,
     xf: Xform2,
+    parent_layer: &str,
     depth: usize,
     space: &mut CadSpace,
 ) {
     if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
         return;
     }
+    if is_entity_hidden(doc, entity.common(), parent_layer) {
+        return;
+    }
     match entity {
         EntityType::Line(l) => {
-            let color = aci_color(l.common.color);
+            let color = resolve_entity_color(doc, &l.common, parent_layer);
+            let dash = resolve_dash_world(doc, &l.common);
             push_seg(
                 space,
                 xf.apply(l.start.x, l.start.y),
                 xf.apply(l.end.x, l.end.y),
                 color,
+                dash,
             );
         }
         EntityType::Circle(c) => {
-            let color = aci_color(c.common.color);
+            let color = resolve_entity_color(doc, &c.common, parent_layer);
+            let dash = resolve_dash_world(doc, &c.common);
             let steps = 64;
             let mut prev = xf.apply(c.center.x + c.radius, c.center.y);
             for i in 1..=steps {
                 let a = (i as f64 / steps as f64) * TAU;
                 let cur = xf.apply(c.center.x + c.radius * a.cos(), c.center.y + c.radius * a.sin());
-                push_seg(space, prev, cur, color);
+                push_seg(space, prev, cur, color, dash);
                 prev = cur;
             }
         }
         EntityType::Arc(arc) => {
-            let color = aci_color(arc.common.color);
+            let color = resolve_entity_color(doc, &arc.common, parent_layer);
+            let dash = resolve_dash_world(doc, &arc.common);
             let mut sweep = arc.end_angle - arc.start_angle;
             if sweep <= 0.0 {
                 sweep += TAU;
@@ -335,12 +427,13 @@ fn collect_entity(
                     arc.center.x + arc.radius * a.cos(),
                     arc.center.y + arc.radius * a.sin(),
                 );
-                push_seg(space, prev, cur, color);
+                push_seg(space, prev, cur, color, dash);
                 prev = cur;
             }
         }
         EntityType::LwPolyline(pl) => {
-            let color = aci_color(pl.common.color);
+            let color = resolve_entity_color(doc, &pl.common, parent_layer);
+            let dash = resolve_dash_world(doc, &pl.common);
             if pl.vertices.len() < 2 {
                 return;
             }
@@ -350,6 +443,7 @@ fn collect_entity(
                     xf.apply(w[0].location.x, w[0].location.y),
                     xf.apply(w[1].location.x, w[1].location.y),
                     color,
+                    dash,
                 );
             }
             if pl.is_closed {
@@ -360,13 +454,57 @@ fn collect_entity(
                     xf.apply(last.location.x, last.location.y),
                     xf.apply(first.location.x, first.location.y),
                     color,
+                    dash,
                 );
+            }
+        }
+        EntityType::Leader(leader) => {
+            if leader.vertices.len() >= 2 {
+                let color = resolve_entity_color(doc, &leader.common, parent_layer);
+                let dash = resolve_dash_world(doc, &leader.common);
+                for w in leader.vertices.windows(2) {
+                    push_seg(
+                        space,
+                        xf.apply(w[0].x, w[0].y),
+                        xf.apply(w[1].x, w[1].y),
+                        color,
+                        dash,
+                    );
+                }
+                if leader.arrow_enabled {
+                    let tip = xf.apply(leader.vertices[0].x, leader.vertices[0].y);
+                    let nxt = xf.apply(leader.vertices[1].x, leader.vertices[1].y);
+                    let dx = nxt[0] - tip[0];
+                    let dy = nxt[1] - tip[1];
+                    let len = (dx * dx + dy * dy).sqrt();
+                    if len > 1e-4 {
+                        let ux = dx / len;
+                        let uy = dy / len;
+                        let px = -uy;
+                        let py = ux;
+                        let ah = (leader.text_height.max(1.5) * 0.8 * xf.sx.abs()) as f32;
+                        push_seg(
+                            space,
+                            tip,
+                            [tip[0] + ux * ah + px * ah * 0.45, tip[1] + uy * ah + py * ah * 0.45],
+                            color,
+                            0.0,
+                        );
+                        push_seg(
+                            space,
+                            tip,
+                            [tip[0] + ux * ah - px * ah * 0.45, tip[1] + uy * ah - py * ah * 0.45],
+                            color,
+                            0.0,
+                        );
+                    }
+                }
             }
         }
         EntityType::Text(t) => {
             let cleaned = clean_mtext(&t.value);
             if !cleaned.is_empty() {
-                let color = aci_color(t.common.color);
+                let color = resolve_entity_color(doc, &t.common, parent_layer);
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
                 space.texts.push((
                     pos,
@@ -380,7 +518,7 @@ fn collect_entity(
         EntityType::MText(t) => {
             let cleaned = clean_mtext(&t.value);
             if !cleaned.is_empty() {
-                let color = aci_color(t.common.color);
+                let color = resolve_entity_color(doc, &t.common, parent_layer);
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
                 let wrap_w = (t.rectangle_width * xf.sx.abs()).max(0.0) as f32;
                 space.texts.push((
@@ -392,11 +530,46 @@ fn collect_entity(
                 ));
             }
         }
+        EntityType::AttributeEntity(attr) => {
+            if attr.flags.invisible {
+                return;
+            }
+            let cleaned = clean_mtext(&attr.value);
+            if !cleaned.is_empty() {
+                let color = resolve_entity_color(doc, &attr.common, parent_layer);
+                let pos = xf.apply(attr.insertion_point.x, attr.insertion_point.y);
+                space.texts.push((
+                    pos,
+                    (attr.height * xf.sy.abs()).max(1.0) as f32,
+                    0.0,
+                    cleaned,
+                    color,
+                ));
+            }
+        }
+        EntityType::AttributeDefinition(attdef) => {
+            if attdef.flags.invisible || (depth > 0 && !attdef.flags.constant) {
+                return;
+            }
+            let cleaned = clean_mtext(&attdef.default_value);
+            if !cleaned.is_empty() {
+                let color = resolve_entity_color(doc, &attdef.common, parent_layer);
+                let pos = xf.apply(attdef.insertion_point.x, attdef.insertion_point.y);
+                space.texts.push((
+                    pos,
+                    (attdef.height * xf.sy.abs()).max(1.0) as f32,
+                    0.0,
+                    cleaned,
+                    color,
+                ));
+            }
+        }
         EntityType::Hatch(h) => {
             if h.is_solid || h.pattern.name.eq_ignore_ascii_case("SOLID") {
                 return;
             }
-            let color = aci_color(h.common.color);
+            let color = resolve_entity_color(doc, &h.common, parent_layer);
+            let dash = resolve_dash_world(doc, &h.common);
             for path in &h.paths {
                 for edge in &path.edges {
                     match edge {
@@ -406,6 +579,7 @@ fn collect_entity(
                                 xf.apply(l.start.x, l.start.y),
                                 xf.apply(l.end.x, l.end.y),
                                 color,
+                                dash,
                             );
                         }
                         acadrust::entities::BoundaryEdge::CircularArc(arc) => {
@@ -424,7 +598,7 @@ fn collect_entity(
                                     arc.center.x + arc.radius * a.cos(),
                                     arc.center.y + arc.radius * a.sin(),
                                 );
-                                push_seg(space, prev, cur, color);
+                                push_seg(space, prev, cur, color, dash);
                                 prev = cur;
                             }
                         }
@@ -466,13 +640,35 @@ fn collect_entity(
                 let p1 = xf.apply(vp.center.x + hw, vp.center.y - hh);
                 let p2 = xf.apply(vp.center.x + hw, vp.center.y + hh);
                 let p3 = xf.apply(vp.center.x - hw, vp.center.y + hh);
-                push_seg(space, p0, p1, color);
-                push_seg(space, p1, p2, color);
-                push_seg(space, p2, p3, color);
-                push_seg(space, p3, p0, color);
+                push_seg(space, p0, p1, color, 0.0);
+                push_seg(space, p1, p2, color, 0.0);
+                push_seg(space, p2, p3, color, 0.0);
+                push_seg(space, p3, p0, color, 0.0);
             }
         }
-        EntityType::Insert(ins) if depth < 4 => {
+        EntityType::Insert(ins) if depth < 8 => {
+            let ins_layer = effective_layer(&ins.common.layer, parent_layer);
+            for attr in &ins.attributes {
+                if attr.common.invisible || attr.flags.invisible {
+                    continue;
+                }
+                let attr_layer = effective_layer(&attr.common.layer, ins_layer);
+                if is_layer_hidden(doc, attr_layer) {
+                    continue;
+                }
+                let cleaned = clean_mtext(&attr.value);
+                if !cleaned.is_empty() {
+                    let color = resolve_entity_color(doc, &attr.common, ins_layer);
+                    let pos = xf.apply(attr.insertion_point.x, attr.insertion_point.y);
+                    space.texts.push((
+                        pos,
+                        (attr.height * xf.sy.abs()).max(1.0) as f32,
+                        0.0,
+                        cleaned,
+                        color,
+                    ));
+                }
+            }
             let child = Xform2 {
                 tx: ins.insert_point.x,
                 ty: ins.insert_point.y,
@@ -482,7 +678,7 @@ fn collect_entity(
             };
             let next_xf = xf.compose(child);
             for sub in doc.entities_in_block(&ins.block_name) {
-                collect_entity(doc, sub, next_xf, depth + 1, space);
+                collect_entity(doc, sub, next_xf, ins_layer, depth + 1, space);
                 if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
                     break;
                 }

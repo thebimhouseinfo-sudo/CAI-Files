@@ -24,26 +24,72 @@ pub(super) struct Document {
 }
 
 pub(super) fn accepts(path: &Path) -> bool {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("docx"))
+    path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
+        s.eq_ignore_ascii_case("docx") || s.eq_ignore_ascii_case("doc")
+    })
 }
 
 pub(super) fn load(path: &Path) -> Result<Document, String> {
     let load = || -> PreviewResult<Document> {
         if !accepts(path) || !fs::symlink_metadata(path)?.is_file() {
-            return Err("Select a regular DOCX file".into());
+            return Err("Select a regular DOC or DOCX file".into());
         }
         let mut bytes = Vec::new();
         fs::File::open(path)?
             .take(MAX_INPUT + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_INPUT {
-            return Err("DOCX exceeds the 16 MiB preview size limit".into());
+            return Err("Document exceeds the 16 MiB preview size limit".into());
+        }
+        if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("doc"))
+            && !bytes.starts_with(b"PK")
+        {
+            return Ok(extract_legacy_doc(&bytes));
         }
         extract(&bytes)
     };
     load().map_err(|error| error.to_string())
+}
+
+fn extract_legacy_doc(bytes: &[u8]) -> Document {
+    let mut paragraphs = Vec::new();
+    let mut current = String::new();
+    for chunk in bytes.chunks_exact(2) {
+        let code = u16::from_le_bytes([chunk[0], chunk[1]]);
+        if let Some(ch) = char::from_u32(u32::from(code)) {
+            if ch == '\r' || ch == '\n' {
+                let t = current.trim().to_owned();
+                if t.len() >= 3 && t.chars().any(|c| c.is_alphabetic()) {
+                    paragraphs.push(t);
+                    if paragraphs.len() >= 2000 {
+                        break;
+                    }
+                }
+                current.clear();
+            } else if !ch.is_control() && (ch.is_ascii_graphic() || ch == ' ' || ('\u{00C0}'..='\u{1EF9}').contains(&ch)) {
+                current.push(ch);
+            } else {
+                let t = current.trim().to_owned();
+                if t.len() >= 12 && t.chars().filter(|c| c.is_alphabetic()).count() >= 4 {
+                    paragraphs.push(t);
+                    if paragraphs.len() >= 2000 {
+                        break;
+                    }
+                }
+                current.clear();
+            }
+        }
+    }
+    if paragraphs.is_empty() {
+        paragraphs.push("Legacy binary .doc file: no readable text stream extracted; use Open to view in Word.".into());
+    }
+    Document {
+        paragraphs,
+        clipped: false,
+    }
 }
 
 fn extract(bytes: &[u8]) -> PreviewResult<Document> {

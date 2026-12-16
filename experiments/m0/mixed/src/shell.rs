@@ -2462,7 +2462,7 @@ impl Shell {
                                 ui.painter().with_clip_rect(rect).text(
                                     rect.center(),
                                     egui::Align2::CENTER_CENTER,
-                                    label,
+                                    &label,
                                     header_font.clone(),
                                     if selected { p.selected_text } else { p.primary },
                                 );
@@ -3148,7 +3148,7 @@ impl Shell {
                 c
             }
         };
-        for &(a, b, color) in &space.segments {
+        for &(a, b, color, dash) in &space.segments {
             let sa = to_screen(a);
             let sb = to_screen(b);
             let min_x = sa.x.min(sb.x);
@@ -3162,7 +3162,18 @@ impl Shell {
             {
                 continue;
             }
-            painter.line_segment([sa, sb], egui::Stroke::new(1.0, map_color(color)));
+            let stroke = egui::Stroke::new(1.0, map_color(color));
+            if dash > 0.0 {
+                let dash_px = (dash * scale).clamp(3.0, 24.0);
+                painter.add(egui::Shape::dashed_line(
+                    &[sa, sb],
+                    stroke,
+                    dash_px,
+                    (dash_px * 0.6).max(2.0),
+                ));
+            } else {
+                painter.line_segment([sa, sb], stroke);
+            }
         }
         for poly in &space.wipeouts {
             let pts: Vec<egui::Pos2> = poly.iter().map(|pt| to_screen(*pt)).collect();
@@ -4892,19 +4903,22 @@ impl Probe {
                         self.shell.favorites = true;
                     }
                 }
-                if icon_button(
-                    ui,
-                    Glyph::Inspector,
-                    "Inspector",
-                    self.shell.inspector,
-                    egui::vec2(37.0, 36.0),
-                    p.activity_selected,
-                    p.activity_indicator,
-                )
-                .clicked()
-                {
-                    self.shell.inspector = !self.shell.inspector;
-                }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    if icon_button(
+                        ui,
+                        Glyph::Inspector,
+                        "Inspector",
+                        self.shell.inspector,
+                        egui::vec2(37.0, 36.0),
+                        p.activity_selected,
+                        p.activity_indicator,
+                    )
+                    .clicked()
+                    {
+                        self.shell.inspector = !self.shell.inspector;
+                    }
+                });
             });
         if self.shell.nav {
             egui::Panel::left("explorer")

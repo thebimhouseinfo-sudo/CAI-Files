@@ -38,9 +38,13 @@ impl Sheet {
 }
 
 pub(super) fn accepts(path: &Path) -> bool {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("xlsx"))
+    path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
+        s.eq_ignore_ascii_case("xlsx")
+            || s.eq_ignore_ascii_case("xlsm")
+            || s.eq_ignore_ascii_case("xlsb")
+            || s.eq_ignore_ascii_case("xls")
+            || s.eq_ignore_ascii_case("ods")
+    })
 }
 
 pub(super) fn load(path: &Path) -> Result<Workbook, String> {
@@ -55,9 +59,73 @@ pub(super) fn load(path: &Path) -> Result<Workbook, String> {
         if bytes.len() as u64 > MAX_INPUT {
             return Err("Workbook exceeds the 16 MiB preview size limit".into());
         }
-        parse(&bytes)
+        if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("xlsx"))
+        {
+            parse(&bytes)
+        } else {
+            parse_auto(path)
+        }
     };
     load().map_err(|e| e.to_string())
+}
+
+fn parse_auto(path: &Path) -> PreviewResult<Workbook> {
+    let mut book = calamine::open_workbook_auto(path)?;
+    let names = book.sheet_names();
+    if names.is_empty() {
+        return Err("Workbook has no sheet".into());
+    }
+    let sheet_count = names.len();
+    let mut workbook = Workbook {
+        sheets: Vec::new(),
+        clipped: sheet_count > MAX_SHEETS,
+    };
+    let mut cells_read = 0;
+    for (sheet_index, name) in names.into_iter().take(MAX_SHEETS).enumerate() {
+        let range = book.worksheet_range(&name)?;
+        let mut sheet = Sheet {
+            name,
+            rows: Vec::new(),
+            columns: 0,
+            clipped: false,
+        };
+        for (row_idx, row_data) in range.rows().enumerate() {
+            if row_idx >= MAX_ROWS {
+                sheet.clipped = true;
+                workbook.clipped = true;
+                break;
+            }
+            let mut row_vec = Vec::new();
+            for (col_idx, cell) in row_data.iter().enumerate() {
+                if col_idx >= MAX_COLS || cells_read >= MAX_CELLS {
+                    sheet.clipped = true;
+                    workbook.clipped = true;
+                    break;
+                }
+                let text = cell.to_string();
+                if !text.is_empty() {
+                    cells_read += 1;
+                    let mut chars = text.chars();
+                    let bounded: String = chars.by_ref().take(MAX_CELL_CHARS).collect();
+                    row_vec.push(if chars.next().is_some() {
+                        format!("{bounded}…")
+                    } else {
+                        bounded
+                    });
+                    sheet.columns = sheet.columns.max(col_idx + 1);
+                } else {
+                    row_vec.push(String::new());
+                }
+            }
+            sheet.rows.push(row_vec);
+        }
+        workbook.sheets.push(sheet);
+        let _ = sheet_index;
+    }
+    Ok(workbook)
 }
 
 fn parse(bytes: &[u8]) -> PreviewResult<Workbook> {
