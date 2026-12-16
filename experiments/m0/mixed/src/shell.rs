@@ -373,7 +373,9 @@ pub(super) struct Shell {
     pdf_quality_failed: HashMap<(usize, u32), u32>,
     pdf_continuous: HashMap<usize, bool>,
     pdf_page_cache: HashMap<(usize, u32), egui::TextureHandle>,
+    raster_cpu_images: HashMap<super::markup::Page, Arc<image::RgbaImage>>,
     combined_pdfs: HashMap<usize, Vec<(PathBuf, u32)>>,
+    pub(super) right_pan: bool,
     pub(super) markup: super::markup::Markup,
     comparisons: HashMap<usize, Comparison>,
     pub(super) theme: Mode,
@@ -949,7 +951,9 @@ impl Shell {
             pdf_quality_failed: HashMap::new(),
             pdf_continuous: HashMap::new(),
             pdf_page_cache: HashMap::new(),
+            raster_cpu_images: HashMap::new(),
             combined_pdfs: HashMap::new(),
+            right_pan: false,
             markup: Default::default(),
             comparisons: HashMap::new(),
             theme,
@@ -3431,6 +3435,8 @@ impl Shell {
                 };
                 let image = rendered.image;
                 let size = [image.width() as usize, image.height() as usize];
+                self.raster_cpu_images
+                    .insert((id, index), Arc::new(image.clone()));
                 let texture = ctx.load_texture(
                     format!("raster-preview-{id}-{index}"),
                     egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
@@ -3602,6 +3608,102 @@ impl Shell {
         }
         None
     }
+    pub(super) fn raster_context_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        index: usize,
+        page: super::markup::Page,
+    ) {
+        if ui.button("Fit Page").clicked() {
+            self.fit_page(index);
+            ui.close();
+        }
+        if ui.button("Fit Width").clicked() {
+            self.fit_width(index);
+            ui.close();
+        }
+        if ui.button("Zoom +").clicked() {
+            self.change_zoom(index, Some(1.2));
+            ui.close();
+        }
+        if ui.button("Zoom −").clicked() {
+            self.change_zoom(index, Some(1.0 / 1.2));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Rotate Left 90°").clicked() {
+            let next = (self.raster_quarter_turns(index) + 3) % 4;
+            if next == 0 {
+                self.raster_turns.remove(&index);
+            } else {
+                self.raster_turns.insert(index, next);
+            }
+            ui.close();
+        }
+        if ui.button("Rotate Right 90°").clicked() {
+            let next = (self.raster_quarter_turns(index) + 1) % 4;
+            if next == 0 {
+                self.raster_turns.remove(&index);
+            } else {
+                self.raster_turns.insert(index, next);
+            }
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Screenshot Region").clicked() {
+            self.markup.tool = Some(super::markup::Tool::Screenshot);
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                self.markup.has_clipboard_image(),
+                egui::Button::new("Paste Screenshot"),
+            )
+            .clicked()
+        {
+            self.markup.paste_clipboard_image(page);
+            ui.close();
+        }
+        ui.separator();
+        let mode_label = if self.right_pan {
+            "Right-Click: Switch to Menu/Select"
+        } else {
+            "Right-Click: Switch to Pan"
+        };
+        if ui.button(mode_label).clicked() {
+            self.right_pan = !self.right_pan;
+            ui.close();
+        }
+    }
+    pub(super) fn capture_raster_region(
+        &mut self,
+        ctx: &egui::Context,
+        page: super::markup::Page,
+        source_rect: egui::Rect,
+    ) {
+        let Some(img) = self.raster_cpu_images.get(&page) else {
+            return;
+        };
+        let w = img.width();
+        let h = img.height();
+        if w == 0 || h == 0 {
+            return;
+        }
+        let x0 = ((source_rect.min.x.clamp(0.0, 1.0) * w as f32).floor() as u32).min(w - 1);
+        let y0 = ((source_rect.min.y.clamp(0.0, 1.0) * h as f32).floor() as u32).min(h - 1);
+        let x1 = ((source_rect.max.x.clamp(0.0, 1.0) * w as f32).ceil() as u32).clamp(x0 + 1, w);
+        let y1 = ((source_rect.max.y.clamp(0.0, 1.0) * h as f32).ceil() as u32).clamp(y0 + 1, h);
+        let cw = (x1 - x0) as usize;
+        let ch = (y1 - y0) as usize;
+        let mut rgba = Vec::with_capacity(cw * ch * 4);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                rgba.extend_from_slice(&img.get_pixel(x, y).0);
+            }
+        }
+        let color_img = egui::ColorImage::from_rgba_unmultiplied([cw, ch], &rgba);
+        self.markup.set_clipboard_image(ctx, color_img);
+    }
     pub(super) fn raster_quarter_turns(&self, index: usize) -> u8 {
         self.raster_turns.get(&index).copied().unwrap_or(0)
     }
@@ -3718,24 +3820,31 @@ impl Shell {
         {
             self.change_zoom(index, None);
         }
-        if self.pdf_page(index).is_some() {
-            let continuous = self.pdf_continuous(index);
-            if ui
-                .selectable_label(!continuous, "Single")
-                .on_hover_text("Single page view")
-                .clicked()
-            {
-                self.pdf_continuous.insert(index, false);
+            if self.pdf_page(index).is_some() {
+                let continuous = self.pdf_continuous(index);
+                if ui
+                    .selectable_label(!continuous, "Single")
+                    .on_hover_text("Single page view")
+                    .clicked()
+                {
+                    self.pdf_continuous.insert(index, false);
+                }
+                if ui
+                    .selectable_label(continuous, "Continuous")
+                    .on_hover_text("Continuous 2-page scroll view")
+                    .clicked()
+                {
+                    self.pdf_continuous.insert(index, true);
+                }
             }
             if ui
-                .selectable_label(continuous, "Continuous")
-                .on_hover_text("Continuous 2-page scroll view")
+                .selectable_label(self.right_pan, "R-Pan")
+                .on_hover_text("Toggle right-click drag between Pan and Context Menu")
                 .clicked()
             {
-                self.pdf_continuous.insert(index, true);
+                self.right_pan = !self.right_pan;
             }
         }
-    }
     fn open(&mut self, active: &mut usize, index: usize, new_tab: bool) {
         self.discard_raster();
         if !self.tabs.contains(&index) {
@@ -3767,6 +3876,7 @@ impl Shell {
             self.pdf_quality_failed.retain(|(tab, _), _| *tab != index);
             self.pdf_continuous.remove(&index);
             self.pdf_page_cache.retain(|(tab, _), _| *tab != index);
+            self.raster_cpu_images.retain(|&(tab, _), _| tab != index);
             self.combined_pdfs.remove(&index);
             self.raster_zoom.remove(&index);
             self.raster_fit.remove(&index);
@@ -4823,6 +4933,7 @@ impl Probe {
                         }
                     } else {
                         ui.label(RichText::new(self.shell.title(self.active)).strong());
+                        self.shell.markup.selected_mark_properties_ui(ui);
                         if let Some(view) = self.shell.ifc(self.active) {
                             if !view.selected.is_empty() {
                                 ui.strong(if view.selected.len() == 1 {

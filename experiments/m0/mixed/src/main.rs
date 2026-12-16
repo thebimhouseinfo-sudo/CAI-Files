@@ -1048,10 +1048,11 @@ fn show_raster(
     mut zoom: f32,
     mut pan: egui::Vec2,
     turns: u8,
+    right_pan: bool,
     markup: &mut markup::Markup,
     page: markup::Page,
     active: bool,
-) -> (bool, f32, egui::Vec2, Option<i32>) {
+) -> (bool, f32, egui::Vec2, Option<i32>, Option<egui::Rect>, egui::Response) {
     let extent = raster_extent(native, turns);
     let available = ui.available_size().max(egui::vec2(1.0, 1.0));
     let fit_scale = raster_fit_scale(available, extent, fit);
@@ -1114,7 +1115,9 @@ fn show_raster(
             activate = true;
         }
     }
-    if response.dragged_by(egui::PointerButton::Middle) {
+    if response.dragged_by(egui::PointerButton::Middle)
+        || (right_pan && response.dragged_by(egui::PointerButton::Secondary))
+    {
         pan += response.drag_motion();
         activate = true;
     }
@@ -1127,13 +1130,13 @@ fn show_raster(
     );
     let painter = ui.painter().with_clip_rect(viewport);
     paint_raster(&painter, texture, image_rect, turns, 255);
-    let marked = markup.overlay(ui, &response, image_rect, turns, page, active);
+    let (marked, captured) = markup.overlay(ui, &response, image_rect, turns, page, active);
     activate |= response.clicked()
         && response
             .interact_pointer_pos()
             .is_some_and(|point| image_rect.contains(point))
         && !marked;
-    (activate, zoom, pan, page_step)
+    (activate, zoom, pan, page_step, captured, response)
 }
 
 impl Probe {
@@ -1730,7 +1733,8 @@ impl Probe {
         } else {
             None
         };
-        let (activate, zoom, pan, page_step) = show_raster(
+        let right_pan = self.shell.right_pan;
+        let (activate, zoom, pan, page_step, captured, response) = show_raster(
             ui,
             primary.0,
             primary.1,
@@ -1738,10 +1742,18 @@ impl Probe {
             zoom,
             pan,
             turns,
+            right_pan,
             &mut self.shell.markup,
             page,
             self.active == index,
         );
+        if let Some(captured_rect) = captured {
+            self.shell
+                .capture_raster_region(ui.ctx(), page, captured_rect);
+        }
+        if !right_pan || ui.input(|i| i.modifiers.shift) {
+            response.context_menu(|ui| self.shell.raster_context_menu(ui, index, page));
+        }
         if let Some((next_tex, next_native)) = next_page {
             let extent = raster_extent(primary.1, turns);
             let fit_scale = raster_fit_scale(available, extent, fit);

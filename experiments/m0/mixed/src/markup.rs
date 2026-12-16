@@ -3,17 +3,95 @@ use std::collections::HashMap;
 
 pub(super) type Page = (usize, u32);
 
-#[derive(Clone, Copy, PartialEq)]
-enum Tool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tool {
+    Select,
     Frame,
+    Circle,
+    Arrow,
     Highlight,
+    TextBox,
+    Screenshot,
 }
 
-#[derive(Default)]
+#[derive(Clone)]
+enum MarkKind {
+    Rectangle,
+    Circle,
+    Arrow,
+    Highlight,
+    TextBox {
+        text: String,
+        has_arrow: bool,
+        font_size: f32,
+    },
+    Image(egui::TextureHandle),
+}
+
+#[derive(Clone)]
+struct MarkItem {
+    start: Pos2,
+    end: Pos2,
+    kind: MarkKind,
+    color: Color32,
+    stroke_width: f32,
+    opacity: u8,
+}
+
+impl MarkItem {
+    fn rect(&self) -> Rect {
+        Rect::from_two_pos(self.start, self.end)
+    }
+
+    fn effective_color(&self) -> Color32 {
+        Color32::from_rgba_unmultiplied(
+            self.color.r(),
+            self.color.g(),
+            self.color.b(),
+            self.opacity,
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragAction {
+    Draw,
+    Move,
+    ResizeEnd,
+}
+
 pub(super) struct Markup {
-    marks: HashMap<Page, Vec<(Rect, Tool)>>,
-    tool: Option<Tool>,
+    marks: HashMap<Page, Vec<MarkItem>>,
+    pub(super) tool: Option<Tool>,
     start: Option<(Page, Pos2)>,
+    drag_action: Option<DragAction>,
+    drag_last: Option<Pos2>,
+    pub(super) selected: Option<(Page, usize)>,
+    pub(super) default_color: Color32,
+    pub(super) default_stroke: f32,
+    pub(super) default_opacity: u8,
+    pub(super) default_font_size: f32,
+    clipboard_image: Option<egui::TextureHandle>,
+    next_image_id: usize,
+}
+
+impl Default for Markup {
+    fn default() -> Self {
+        Self {
+            marks: HashMap::new(),
+            tool: None,
+            start: None,
+            drag_action: None,
+            drag_last: None,
+            selected: None,
+            default_color: Color32::from_rgb(90, 175, 255),
+            default_stroke: 2.0,
+            default_opacity: 220,
+            default_font_size: 14.0,
+            clipboard_image: None,
+            next_image_id: 1,
+        }
+    }
 }
 
 fn rotate(p: Pos2, turns: u8) -> Pos2 {
@@ -24,19 +102,34 @@ fn rotate(p: Pos2, turns: u8) -> Pos2 {
         _ => egui::pos2(p.y, 1.0 - p.x),
     }
 }
+
 fn point_to_source(p: Pos2, surface: Rect, turns: u8) -> Pos2 {
     let v = p - surface.min;
     rotate(
         egui::pos2(
-            (v.x / surface.width()).clamp(0., 1.),
-            (v.y / surface.height()).clamp(0., 1.),
+            (v.x / surface.width().max(1.0)).clamp(0., 1.),
+            (v.y / surface.height().max(1.0)).clamp(0., 1.),
         ),
         (4 - turns % 4) % 4,
     )
 }
+
 fn point_to_view(p: Pos2, surface: Rect, turns: u8) -> Pos2 {
     let p = rotate(p, turns);
     surface.min + egui::vec2(p.x * surface.width(), p.y * surface.height())
+}
+
+fn draw_arrow_head(painter: &egui::Painter, from: Pos2, to: Pos2, stroke: Stroke) {
+    let diff = to - from;
+    let len = diff.length();
+    if len < 2.0 {
+        return;
+    }
+    let dir = diff / len;
+    let perp = egui::vec2(-dir.y, dir.x);
+    let head = (stroke.width * 4.5).clamp(7.0, 16.0);
+    painter.line_segment([to, to - dir * head + perp * (head * 0.55)], stroke);
+    painter.line_segment([to, to - dir * head - perp * (head * 0.55)], stroke);
 }
 
 impl Markup {
@@ -45,43 +138,207 @@ impl Markup {
         if self.start.is_some_and(|((id, _), _)| id == tab) {
             self.start = None;
         }
+        if self.selected.is_some_and(|((id, _), _)| id == tab) {
+            self.selected = None;
+        }
     }
+
+    pub(super) fn has_selected(&self) -> bool {
+        self.selected.is_some()
+    }
+
+    pub(super) fn has_clipboard_image(&self) -> bool {
+        self.clipboard_image.is_some()
+    }
+
+    pub(super) fn set_clipboard_image(&mut self, ctx: &egui::Context, image: egui::ColorImage) {
+        let id = self.next_image_id;
+        self.next_image_id += 1;
+        let tex = ctx.load_texture(
+            format!("markup-clipboard-{id}"),
+            image,
+            egui::TextureOptions::LINEAR,
+        );
+        self.clipboard_image = Some(tex);
+    }
+
+    pub(super) fn paste_clipboard_image(&mut self, page: Page) -> bool {
+        let Some(tex) = self.clipboard_image.clone() else {
+            return false;
+        };
+        let [w, h] = tex.size();
+        let aspect = (w as f32 / h.max(1) as f32).clamp(0.25, 3.0);
+        let box_w = 0.28_f32;
+        let box_h = (box_w / aspect).clamp(0.08, 0.45);
+        let item = MarkItem {
+            start: egui::pos2(0.1, 0.1),
+            end: egui::pos2(0.1 + box_w, 0.1 + box_h),
+            kind: MarkKind::Image(tex),
+            color: Color32::WHITE,
+            stroke_width: 1.5,
+            opacity: 255,
+        };
+        let list = self.marks.entry(page).or_default();
+        list.push(item);
+        self.selected = Some((page, list.len() - 1));
+        self.tool = Some(Tool::Select);
+        true
+    }
+
+    pub(super) fn delete_selected(&mut self) {
+        if let Some((page, idx)) = self.selected.take() {
+            if let Some(list) = self.marks.get_mut(&page) {
+                if idx < list.len() {
+                    list.remove(idx);
+                }
+            }
+        }
+    }
+
     pub(super) fn controls(&mut self, ui: &mut egui::Ui, page: Page) {
-        for (tool, name) in [(Tool::Frame, "Rectangle"), (Tool::Highlight, "Highlight")] {
-            if ui.selectable_label(self.tool == Some(tool), name).clicked() {
+        for (tool, name, tip) in [
+            (Tool::Select, "Select", "Select, move, resize, or edit markup"),
+            (Tool::Frame, "Rect", "Draw rectangle markup"),
+            (Tool::Circle, "Circle", "Draw circle/ellipse markup"),
+            (Tool::Arrow, "Arrow", "Draw arrow markup"),
+            (Tool::Highlight, "Highlight", "Highlight rectangular area"),
+            (Tool::TextBox, "Text", "Draw text box with leader arrow"),
+            (Tool::Screenshot, "Screenshot", "Capture a region to paste onto PDF/Image"),
+        ] {
+            if ui
+                .selectable_label(self.tool == Some(tool), name)
+                .on_hover_text(tip)
+                .clicked()
+            {
                 self.tool = if self.tool == Some(tool) {
                     None
                 } else {
                     Some(tool)
                 };
                 self.start = None;
+                self.drag_action = None;
             }
         }
-        if ui.button("Undo markup").clicked() {
+        if ui
+            .add_enabled(self.clipboard_image.is_some(), egui::Button::new("Paste"))
+            .on_hover_text("Paste captured screenshot as resizable markup (Ctrl+V)")
+            .clicked()
+        {
+            self.paste_clipboard_image(page);
+        }
+        if ui
+            .add_enabled(self.selected.is_some(), egui::Button::new("Delete"))
+            .on_hover_text("Delete selected markup (Del)")
+            .clicked()
+        {
+            self.delete_selected();
+        }
+        if ui.button("Undo").on_hover_text("Undo last markup").clicked() {
             if self.start.take().is_none() {
                 if let Some(marks) = self.marks.get_mut(&page) {
                     marks.pop();
+                    self.selected = None;
                 }
             }
         }
         if self.tool.is_some() {
-            if ui.button("Exit markup").clicked() {
+            if ui.button("Done").clicked() {
                 self.tool = None;
                 self.start = None;
+                self.drag_action = None;
             }
-            ui.weak("Click two corners • session only");
         }
     }
+
+    pub(super) fn selected_mark_properties_ui(&mut self, ui: &mut egui::Ui) {
+        let Some((page, idx)) = self.selected else {
+            return;
+        };
+        let mut delete_now = false;
+        if let Some(list) = self.marks.get_mut(&page) {
+            if let Some(item) = list.get_mut(idx) {
+                ui.strong("SELECTED MARKUP");
+                ui.separator();
+                if !matches!(item.kind, MarkKind::Image(_)) {
+                    ui.horizontal(|ui| {
+                        ui.label("Color");
+                        ui.color_edit_button_srgba(&mut item.color);
+                    });
+                }
+                if !matches!(item.kind, MarkKind::Highlight | MarkKind::Image(_)) {
+                    ui.add(egui::Slider::new(&mut item.stroke_width, 1.0..=10.0).text("Thickness"));
+                }
+                let mut op = item.opacity as f32 / 255.0 * 100.0;
+                if ui
+                    .add(egui::Slider::new(&mut op, 10.0..=100.0).suffix("%").text("Opacity"))
+                    .changed()
+                {
+                    item.opacity = ((op / 100.0) * 255.0).round().clamp(20.0, 255.0) as u8;
+                }
+                if let MarkKind::TextBox {
+                    text,
+                    has_arrow,
+                    font_size,
+                } = &mut item.kind
+                {
+                    ui.checkbox(has_arrow, "Leader arrow");
+                    ui.add(egui::Slider::new(font_size, 10.0..=42.0).text("Font size"));
+                    ui.label("Text");
+                    ui.add(egui::TextEdit::multiline(text).desired_rows(3).desired_width(f32::INFINITY));
+                }
+                ui.add_space(4.0);
+                if ui.button("Delete markup").clicked() {
+                    delete_now = true;
+                }
+                ui.separator();
+            }
+        }
+        if delete_now {
+            self.delete_selected();
+        }
+    }
+
     fn click(&mut self, page: Page, point: Pos2, tool: Tool) {
         if let Some((key, start)) = self.start.take().filter(|(key, _)| *key == page) {
-            let rect = Rect::from_two_pos(start, point);
-            if rect.width() > 0.001 && rect.height() > 0.001 {
-                self.marks.entry(key).or_default().push((rect, tool));
-            }
+            self.commit_draw(key, start, point, tool);
         } else {
             self.start = Some((page, point));
         }
     }
+
+    fn commit_draw(&mut self, page: Page, start: Pos2, end: Pos2, tool: Tool) {
+        let rect = Rect::from_two_pos(start, end);
+        if rect.width() <= 0.002 && rect.height() <= 0.002 {
+            return;
+        }
+        let (kind, color, opacity) = match tool {
+            Tool::Frame => (MarkKind::Rectangle, self.default_color, self.default_opacity),
+            Tool::Circle => (MarkKind::Circle, self.default_color, self.default_opacity),
+            Tool::Arrow => (MarkKind::Arrow, self.default_color, self.default_opacity),
+            Tool::Highlight => (MarkKind::Highlight, Color32::from_rgb(255, 218, 0), 85),
+            Tool::TextBox => (
+                MarkKind::TextBox {
+                    text: "Note".to_owned(),
+                    has_arrow: true,
+                    font_size: self.default_font_size,
+                },
+                self.default_color,
+                235,
+            ),
+            Tool::Select | Tool::Screenshot => return,
+        };
+        let list = self.marks.entry(page).or_default();
+        list.push(MarkItem {
+            start,
+            end,
+            kind,
+            color,
+            stroke_width: self.default_stroke,
+            opacity,
+        });
+        self.selected = Some((page, list.len() - 1));
+    }
+
     pub(super) fn overlay(
         &mut self,
         ui: &egui::Ui,
@@ -90,52 +347,294 @@ impl Markup {
         turns: u8,
         page: Page,
         active: bool,
-    ) -> bool {
+    ) -> (bool, Option<Rect>) {
         let tool = self.tool.filter(|_| active);
-        if let Some(tool) = tool {
-            if response.clicked() {
-                if let Some(p) = response
-                    .interact_pointer_pos()
-                    .filter(|point| surface.contains(*point))
-                {
-                    self.click(page, point_to_source(p, surface, turns), tool);
+        let mut captured_rect: Option<Rect> = None;
+
+        if active && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::V)) {
+            self.paste_clipboard_image(page);
+        }
+        if active
+            && self.selected.is_some()
+            && !ui.ctx().wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+        {
+            self.delete_selected();
+        }
+
+        if active {
+            if let Some(active_tool) = tool {
+                match active_tool {
+                    Tool::Select => {
+                        self.handle_select_interaction(ui, response, surface, turns, page);
+                    }
+                    _ => {
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            if let Some(p) = response
+                                .interact_pointer_pos()
+                                .filter(|pt| surface.contains(*pt))
+                            {
+                                self.start = Some((page, point_to_source(p, surface, turns)));
+                                self.drag_action = Some(DragAction::Draw);
+                            }
+                        } else if response.drag_stopped_by(egui::PointerButton::Primary) {
+                            if self.drag_action.take() == Some(DragAction::Draw) {
+                                if let (Some((key, start)), Some(p)) =
+                                    (self.start.take(), response.interact_pointer_pos())
+                                {
+                                    if key == page {
+                                        let end = point_to_source(p, surface, turns);
+                                        if active_tool == Tool::Screenshot {
+                                            let r = Rect::from_two_pos(start, end);
+                                            if r.width() > 0.005 && r.height() > 0.005 {
+                                                captured_rect = Some(r);
+                                            }
+                                            self.tool = None;
+                                        } else {
+                                            self.commit_draw(key, start, end, active_tool);
+                                        }
+                                    }
+                                }
+                            }
+                        } else if response.clicked_by(egui::PointerButton::Primary)
+                            && active_tool != Tool::Screenshot
+                        {
+                            if let Some(p) = response
+                                .interact_pointer_pos()
+                                .filter(|pt| surface.contains(*pt))
+                            {
+                                self.click(page, point_to_source(p, surface, turns), active_tool);
+                            }
+                        }
+                    }
                 }
+            } else if response.clicked_by(egui::PointerButton::Primary) {
+                self.pick_mark_at(response, surface, turns, page);
             }
         }
+
         let painter = ui.painter().with_clip_rect(surface);
         if let Some(marks) = self.marks.get(&page) {
-            for &(r, tool) in marks {
-                let r = Rect::from_two_pos(
-                    point_to_view(r.min, surface, turns),
-                    point_to_view(r.max, surface, turns),
-                );
-                match tool {
-                    Tool::Frame => {
+            for (idx, item) in marks.iter().enumerate() {
+                let p0 = point_to_view(item.start, surface, turns);
+                let p1 = point_to_view(item.end, surface, turns);
+                let r = Rect::from_two_pos(p0, p1);
+                let color = item.effective_color();
+                let stroke = Stroke::new(item.stroke_width, color);
+                match &item.kind {
+                    MarkKind::Rectangle => {
+                        painter.rect_stroke(r, 0.0, stroke, StrokeKind::Inside);
+                    }
+                    MarkKind::Circle => {
+                        painter.add(egui::Shape::ellipse_stroke(r.center(), r.size() * 0.5, stroke));
+                    }
+                    MarkKind::Arrow => {
+                        painter.line_segment([p0, p1], stroke);
+                        draw_arrow_head(&painter, p0, p1, stroke);
+                    }
+                    MarkKind::Highlight => {
+                        painter.rect_filled(r, 0.0, color);
+                    }
+                    MarkKind::TextBox {
+                        text,
+                        has_arrow,
+                        font_size,
+                    } => {
+                        if *has_arrow {
+                            painter.line_segment([p1, p0], stroke);
+                            draw_arrow_head(&painter, p1, p0, stroke);
+                        }
+                        let box_rect = if *has_arrow {
+                            Rect::from_min_size(p1, egui::vec2(140.0, (*font_size + 14.0).max(28.0)))
+                        } else {
+                            r
+                        };
+                        painter.rect_filled(
+                            box_rect,
+                            3.0,
+                            Color32::from_rgba_unmultiplied(32, 34, 38, item.opacity),
+                        );
+                        painter.rect_stroke(box_rect, 3.0, stroke, StrokeKind::Inside);
+                        painter.with_clip_rect(box_rect.shrink(4.0)).text(
+                            box_rect.left_top() + egui::vec2(5.0, 4.0),
+                            egui::Align2::LEFT_TOP,
+                            text,
+                            egui::FontId::proportional(*font_size),
+                            color,
+                        );
+                    }
+                    MarkKind::Image(tex) => {
+                        let mut mesh = egui::Mesh::with_texture(tex.id());
+                        let tint = Color32::from_rgba_unmultiplied(255, 255, 255, item.opacity);
+                        mesh.add_rect_with_uv(
+                            r,
+                            Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                            tint,
+                        );
+                        painter.add(egui::Shape::mesh(mesh));
                         painter.rect_stroke(
                             r,
                             0.0,
-                            Stroke::new(2.0, Color32::LIGHT_BLUE),
+                            Stroke::new(1.0, Color32::from_rgb(110, 175, 235)),
                             StrokeKind::Inside,
                         );
                     }
-                    Tool::Highlight => {
-                        painter.rect_filled(
+                }
+                if self.selected == Some((page, idx)) {
+                    let sel_box = match &item.kind {
+                        MarkKind::TextBox {
+                            has_arrow: true,
+                            font_size,
+                            ..
+                        } => Rect::from_two_pos(
+                            p0,
+                            p1 + egui::vec2(140.0, (*font_size + 14.0).max(28.0)),
+                        ),
+                        _ => r,
+                    };
+                    painter.rect_stroke(
+                        sel_box.expand(3.0),
+                        2.0,
+                        Stroke::new(1.2, Color32::from_rgb(100, 195, 255)),
+                        StrokeKind::Inside,
+                    );
+                    painter.rect_filled(
+                        Rect::from_center_size(p1, egui::vec2(8.0, 8.0)),
+                        1.0,
+                        Color32::from_rgb(100, 195, 255),
+                    );
+                }
+            }
+        }
+
+        if let (Some((key, start)), Some(active_tool)) = (self.start, tool) {
+            if key == page {
+                if let Some(cur) = ui.input(|i| i.pointer.hover_pos()) {
+                    let p0 = point_to_view(start, surface, turns);
+                    let r = Rect::from_two_pos(p0, cur);
+                    let preview_stroke = Stroke::new(1.5, self.default_color);
+                    match active_tool {
+                        Tool::Frame => painter.rect_stroke(r, 0.0, preview_stroke, StrokeKind::Inside),
+                        Tool::Circle => painter.add(egui::Shape::ellipse_stroke(
+                            r.center(),
+                            r.size() * 0.5,
+                            preview_stroke,
+                        )),
+                        Tool::Arrow | Tool::TextBox => {
+                            painter.line_segment([p0, cur], preview_stroke);
+                            draw_arrow_head(&painter, p0, cur, preview_stroke);
+                        }
+                        Tool::Highlight => painter.rect_filled(
                             r,
                             0.0,
                             Color32::from_rgba_unmultiplied(255, 218, 0, 82),
-                        );
+                        ),
+                        Tool::Screenshot => {
+                            painter.rect_filled(
+                                r,
+                                0.0,
+                                Color32::from_rgba_unmultiplied(90, 175, 255, 36),
+                            );
+                            painter.rect_stroke(
+                                r,
+                                0.0,
+                                Stroke::new(1.5, Color32::from_rgb(90, 175, 255)),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        Tool::Select => (),
                     }
                 }
             }
         }
-        if let Some((_, start)) = self.start.filter(|(key, _)| *key == page && tool.is_some()) {
-            painter.circle_filled(
-                point_to_view(start, surface, turns),
-                4.0,
-                Color32::LIGHT_BLUE,
-            );
+
+        (tool.is_some(), captured_rect)
+    }
+
+    fn pick_mark_at(&mut self, response: &egui::Response, surface: Rect, turns: u8, page: Page) {
+        let Some(p) = response.interact_pointer_pos().filter(|pt| surface.contains(*pt)) else {
+            return;
+        };
+        let mut hit = None;
+        if let Some(marks) = self.marks.get(&page) {
+            for (idx, item) in marks.iter().enumerate().rev() {
+                let p0 = point_to_view(item.start, surface, turns);
+                let p1 = point_to_view(item.end, surface, turns);
+                let r = Rect::from_two_pos(p0, p1).expand(6.0);
+                if r.contains(p) {
+                    hit = Some((page, idx));
+                    break;
+                }
+            }
         }
-        tool.is_some()
+        self.selected = hit;
+    }
+
+    fn handle_select_interaction(
+        &mut self,
+        _ui: &egui::Ui,
+        response: &egui::Response,
+        surface: Rect,
+        turns: u8,
+        page: Page,
+    ) {
+        if response.clicked_by(egui::PointerButton::Primary) {
+            self.pick_mark_at(response, surface, turns, page);
+            return;
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(p) = response.interact_pointer_pos() {
+                if let Some((sel_page, idx)) = self.selected.filter(|(sp, _)| *sp == page) {
+                    if let Some(item) = self.marks.get(&sel_page).and_then(|l| l.get(idx)) {
+                        let p1 = point_to_view(item.end, surface, turns);
+                        let p0 = point_to_view(item.start, surface, turns);
+                        if p.distance(p1) <= 10.0 {
+                            self.drag_action = Some(DragAction::ResizeEnd);
+                            self.drag_last = Some(point_to_source(p, surface, turns));
+                            return;
+                        }
+                        if Rect::from_two_pos(p0, p1).expand(8.0).contains(p) {
+                            self.drag_action = Some(DragAction::Move);
+                            self.drag_last = Some(point_to_source(p, surface, turns));
+                            return;
+                        }
+                    }
+                }
+                self.pick_mark_at(response, surface, turns, page);
+                if self.selected.is_some() {
+                    self.drag_action = Some(DragAction::Move);
+                    self.drag_last = Some(point_to_source(p, surface, turns));
+                }
+            }
+        } else if response.dragged_by(egui::PointerButton::Primary) {
+            if let (Some(action), Some(last), Some(cur), Some((sel_page, idx))) = (
+                self.drag_action,
+                self.drag_last,
+                response.interact_pointer_pos(),
+                self.selected,
+            ) {
+                if sel_page == page {
+                    let cur_src = point_to_source(cur, surface, turns);
+                    let delta = cur_src - last;
+                    if let Some(item) = self.marks.get_mut(&sel_page).and_then(|l| l.get_mut(idx)) {
+                        match action {
+                            DragAction::Move => {
+                                item.start += delta;
+                                item.end += delta;
+                            }
+                            DragAction::ResizeEnd => {
+                                item.end = cur_src;
+                            }
+                            DragAction::Draw => (),
+                        }
+                    }
+                    self.drag_last = Some(cur_src);
+                }
+            }
+        } else if response.drag_stopped_by(egui::PointerButton::Primary) {
+            self.drag_action = None;
+            self.drag_last = None;
+        }
     }
 }
 
