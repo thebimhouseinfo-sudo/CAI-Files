@@ -24,6 +24,7 @@ enum MarkKind {
         text: String,
         has_arrow: bool,
         font_size: f32,
+        box_size: egui::Vec2,
     },
     Image(egui::TextureHandle),
 }
@@ -39,10 +40,6 @@ struct MarkItem {
 }
 
 impl MarkItem {
-    fn rect(&self) -> Rect {
-        Rect::from_two_pos(self.start, self.end)
-    }
-
     fn effective_color(&self) -> Color32 {
         Color32::from_rgba_unmultiplied(
             self.color.r(),
@@ -51,13 +48,29 @@ impl MarkItem {
             self.opacity,
         )
     }
+
+    fn text_box_view_rect(&self, surface: Rect, turns: u8) -> Rect {
+        let p1 = point_to_view(self.end, surface, turns);
+        if let MarkKind::TextBox { box_size, .. } = &self.kind {
+            let size = egui::vec2(
+                (box_size.x * surface.width()).max(60.0),
+                (box_size.y * surface.height()).max(26.0),
+            );
+            Rect::from_min_size(p1, size)
+        } else {
+            let p0 = point_to_view(self.start, surface, turns);
+            Rect::from_two_pos(p0, p1)
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DragAction {
     Draw,
     Move,
+    MoveStart,
     ResizeEnd,
+    ResizeTextBox,
 }
 
 pub(super) struct Markup {
@@ -143,10 +156,6 @@ impl Markup {
         }
     }
 
-    pub(super) fn has_selected(&self) -> bool {
-        self.selected.is_some()
-    }
-
     pub(super) fn has_clipboard_image(&self) -> bool {
         self.clipboard_image.is_some()
     }
@@ -202,8 +211,8 @@ impl Markup {
             (Tool::Circle, "Circle", "Draw circle/ellipse markup"),
             (Tool::Arrow, "Arrow", "Draw arrow markup"),
             (Tool::Highlight, "Highlight", "Highlight rectangular area"),
-            (Tool::TextBox, "Text", "Draw text box with leader arrow"),
-            (Tool::Screenshot, "Screenshot", "Capture a region to paste onto PDF/Image"),
+            (Tool::TextBox, "Text", "Draw text box with movable arrow"),
+            (Tool::Screenshot, "Shot", "Capture a region to paste onto PDF/Image"),
         ] {
             if ui
                 .selectable_label(self.tool == Some(tool), name)
@@ -227,7 +236,7 @@ impl Markup {
             self.paste_clipboard_image(page);
         }
         if ui
-            .add_enabled(self.selected.is_some(), egui::Button::new("Delete"))
+            .add_enabled(self.selected.is_some(), egui::Button::new("Del"))
             .on_hover_text("Delete selected markup (Del)")
             .clicked()
         {
@@ -241,12 +250,10 @@ impl Markup {
                 }
             }
         }
-        if self.tool.is_some() {
-            if ui.button("Done").clicked() {
-                self.tool = None;
-                self.start = None;
-                self.drag_action = None;
-            }
+        if self.tool.is_some() && ui.button("Done").on_hover_text("Exit markup tool").clicked() {
+            self.tool = None;
+            self.start = None;
+            self.drag_action = None;
         }
     }
 
@@ -255,44 +262,56 @@ impl Markup {
             return;
         };
         let mut delete_now = false;
-        if let Some(list) = self.marks.get_mut(&page) {
-            if let Some(item) = list.get_mut(idx) {
-                ui.strong("SELECTED MARKUP");
-                ui.separator();
-                if !matches!(item.kind, MarkKind::Image(_)) {
-                    ui.horizontal(|ui| {
-                        ui.label("Color");
-                        ui.color_edit_button_srgba(&mut item.color);
-                    });
+        ui.scope(|ui| {
+            let v = &mut ui.style_mut().visuals;
+            v.widgets.inactive.bg_fill = Color32::from_rgb(55, 60, 68);
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(90, 98, 110));
+            if let Some(list) = self.marks.get_mut(&page) {
+                if let Some(item) = list.get_mut(idx) {
+                    ui.strong("SELECTED MARKUP");
+                    ui.separator();
+                    if !matches!(item.kind, MarkKind::Image(_)) {
+                        ui.horizontal(|ui| {
+                            ui.label("Color");
+                            ui.color_edit_button_srgba(&mut item.color);
+                        });
+                    }
+                    if !matches!(item.kind, MarkKind::Highlight | MarkKind::Image(_)) {
+                        ui.add(
+                            egui::Slider::new(&mut item.stroke_width, 1.0..=10.0).text("Thickness"),
+                        );
+                    }
+                    let mut op = (item.opacity as f32 / 255.0 * 100.0).round();
+                    if ui
+                        .add(egui::Slider::new(&mut op, 10.0..=100.0).suffix("%").text("Opacity"))
+                        .changed()
+                    {
+                        item.opacity = ((op / 100.0) * 255.0).round().clamp(20.0, 255.0) as u8;
+                    }
+                    if let MarkKind::TextBox {
+                        text,
+                        has_arrow,
+                        font_size,
+                        ..
+                    } = &mut item.kind
+                    {
+                        ui.checkbox(has_arrow, "Leader arrow");
+                        ui.add(egui::Slider::new(font_size, 10.0..=42.0).text("Font size"));
+                        ui.label("Text");
+                        ui.add(
+                            egui::TextEdit::multiline(text)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    if ui.button("Delete markup").clicked() {
+                        delete_now = true;
+                    }
+                    ui.separator();
                 }
-                if !matches!(item.kind, MarkKind::Highlight | MarkKind::Image(_)) {
-                    ui.add(egui::Slider::new(&mut item.stroke_width, 1.0..=10.0).text("Thickness"));
-                }
-                let mut op = item.opacity as f32 / 255.0 * 100.0;
-                if ui
-                    .add(egui::Slider::new(&mut op, 10.0..=100.0).suffix("%").text("Opacity"))
-                    .changed()
-                {
-                    item.opacity = ((op / 100.0) * 255.0).round().clamp(20.0, 255.0) as u8;
-                }
-                if let MarkKind::TextBox {
-                    text,
-                    has_arrow,
-                    font_size,
-                } = &mut item.kind
-                {
-                    ui.checkbox(has_arrow, "Leader arrow");
-                    ui.add(egui::Slider::new(font_size, 10.0..=42.0).text("Font size"));
-                    ui.label("Text");
-                    ui.add(egui::TextEdit::multiline(text).desired_rows(3).desired_width(f32::INFINITY));
-                }
-                ui.add_space(4.0);
-                if ui.button("Delete markup").clicked() {
-                    delete_now = true;
-                }
-                ui.separator();
             }
-        }
+        });
         if delete_now {
             self.delete_selected();
         }
@@ -321,6 +340,7 @@ impl Markup {
                     text: "Note".to_owned(),
                     has_arrow: true,
                     font_size: self.default_font_size,
+                    box_size: egui::vec2(0.18, 0.06),
                 },
                 self.default_color,
                 235,
@@ -439,16 +459,14 @@ impl Markup {
                         text,
                         has_arrow,
                         font_size,
+                        ..
                     } => {
+                        let box_rect = item.text_box_view_rect(surface, turns);
                         if *has_arrow {
-                            painter.line_segment([p1, p0], stroke);
-                            draw_arrow_head(&painter, p1, p0, stroke);
+                            let anchor = box_rect.left_center();
+                            painter.line_segment([anchor, p0], stroke);
+                            draw_arrow_head(&painter, anchor, p0, stroke);
                         }
-                        let box_rect = if *has_arrow {
-                            Rect::from_min_size(p1, egui::vec2(140.0, (*font_size + 14.0).max(28.0)))
-                        } else {
-                            r
-                        };
                         painter.rect_filled(
                             box_rect,
                             3.0,
@@ -481,28 +499,36 @@ impl Markup {
                     }
                 }
                 if self.selected == Some((page, idx)) {
-                    let sel_box = match &item.kind {
-                        MarkKind::TextBox {
-                            has_arrow: true,
-                            font_size,
-                            ..
-                        } => Rect::from_two_pos(
-                            p0,
-                            p1 + egui::vec2(140.0, (*font_size + 14.0).max(28.0)),
-                        ),
-                        _ => r,
-                    };
-                    painter.rect_stroke(
-                        sel_box.expand(3.0),
-                        2.0,
-                        Stroke::new(1.2, Color32::from_rgb(100, 195, 255)),
-                        StrokeKind::Inside,
-                    );
-                    painter.rect_filled(
-                        Rect::from_center_size(p1, egui::vec2(8.0, 8.0)),
-                        1.0,
-                        Color32::from_rgb(100, 195, 255),
-                    );
+                    let handle_color = Color32::from_rgb(100, 195, 255);
+                    if let MarkKind::TextBox { has_arrow, .. } = &item.kind {
+                        let box_rect = item.text_box_view_rect(surface, turns);
+                        painter.rect_stroke(
+                            box_rect.expand(3.0),
+                            2.0,
+                            Stroke::new(1.2, handle_color),
+                            StrokeKind::Inside,
+                        );
+                        painter.rect_filled(
+                            Rect::from_center_size(box_rect.right_bottom(), egui::vec2(8.0, 8.0)),
+                            1.0,
+                            handle_color,
+                        );
+                        if *has_arrow {
+                            painter.circle_filled(p0, 5.0, Color32::from_rgb(255, 190, 75));
+                        }
+                    } else {
+                        painter.rect_stroke(
+                            r.expand(3.0),
+                            2.0,
+                            Stroke::new(1.2, handle_color),
+                            StrokeKind::Inside,
+                        );
+                        painter.rect_filled(
+                            Rect::from_center_size(p1, egui::vec2(8.0, 8.0)),
+                            1.0,
+                            handle_color,
+                        );
+                    }
                 }
             }
         }
@@ -564,10 +590,14 @@ impl Markup {
         let mut hit = None;
         if let Some(marks) = self.marks.get(&page) {
             for (idx, item) in marks.iter().enumerate().rev() {
-                let p0 = point_to_view(item.start, surface, turns);
-                let p1 = point_to_view(item.end, surface, turns);
-                let r = Rect::from_two_pos(p0, p1).expand(6.0);
-                if r.contains(p) {
+                let hit_rect = if matches!(item.kind, MarkKind::TextBox { .. }) {
+                    item.text_box_view_rect(surface, turns).expand(8.0)
+                } else {
+                    let p0 = point_to_view(item.start, surface, turns);
+                    let p1 = point_to_view(item.end, surface, turns);
+                    Rect::from_two_pos(p0, p1).expand(6.0)
+                };
+                if hit_rect.contains(p) {
                     hit = Some((page, idx));
                     break;
                 }
@@ -592,17 +622,37 @@ impl Markup {
             if let Some(p) = response.interact_pointer_pos() {
                 if let Some((sel_page, idx)) = self.selected.filter(|(sp, _)| *sp == page) {
                     if let Some(item) = self.marks.get(&sel_page).and_then(|l| l.get(idx)) {
-                        let p1 = point_to_view(item.end, surface, turns);
-                        let p0 = point_to_view(item.start, surface, turns);
-                        if p.distance(p1) <= 10.0 {
-                            self.drag_action = Some(DragAction::ResizeEnd);
-                            self.drag_last = Some(point_to_source(p, surface, turns));
-                            return;
-                        }
-                        if Rect::from_two_pos(p0, p1).expand(8.0).contains(p) {
-                            self.drag_action = Some(DragAction::Move);
-                            self.drag_last = Some(point_to_source(p, surface, turns));
-                            return;
+                        if let MarkKind::TextBox { has_arrow, .. } = &item.kind {
+                            let p0 = point_to_view(item.start, surface, turns);
+                            let box_rect = item.text_box_view_rect(surface, turns);
+                            if *has_arrow && p.distance(p0) <= 10.0 {
+                                self.drag_action = Some(DragAction::MoveStart);
+                                self.drag_last = Some(point_to_source(p, surface, turns));
+                                return;
+                            }
+                            if p.distance(box_rect.right_bottom()) <= 10.0 {
+                                self.drag_action = Some(DragAction::ResizeTextBox);
+                                self.drag_last = Some(point_to_source(p, surface, turns));
+                                return;
+                            }
+                            if box_rect.expand(8.0).contains(p) {
+                                self.drag_action = Some(DragAction::Move);
+                                self.drag_last = Some(point_to_source(p, surface, turns));
+                                return;
+                            }
+                        } else {
+                            let p1 = point_to_view(item.end, surface, turns);
+                            let p0 = point_to_view(item.start, surface, turns);
+                            if p.distance(p1) <= 10.0 {
+                                self.drag_action = Some(DragAction::ResizeEnd);
+                                self.drag_last = Some(point_to_source(p, surface, turns));
+                                return;
+                            }
+                            if Rect::from_two_pos(p0, p1).expand(8.0).contains(p) {
+                                self.drag_action = Some(DragAction::Move);
+                                self.drag_last = Some(point_to_source(p, surface, turns));
+                                return;
+                            }
                         }
                     }
                 }
@@ -625,11 +675,24 @@ impl Markup {
                     if let Some(item) = self.marks.get_mut(&sel_page).and_then(|l| l.get_mut(idx)) {
                         match action {
                             DragAction::Move => {
-                                item.start += delta;
-                                item.end += delta;
+                                if matches!(item.kind, MarkKind::TextBox { .. }) {
+                                    item.end += delta;
+                                } else {
+                                    item.start += delta;
+                                    item.end += delta;
+                                }
+                            }
+                            DragAction::MoveStart => {
+                                item.start = cur_src;
                             }
                             DragAction::ResizeEnd => {
                                 item.end = cur_src;
+                            }
+                            DragAction::ResizeTextBox => {
+                                if let MarkKind::TextBox { box_size, .. } = &mut item.kind {
+                                    box_size.x = (cur_src.x - item.end.x).clamp(0.05, 0.8);
+                                    box_size.y = (cur_src.y - item.end.y).clamp(0.03, 0.5);
+                                }
                             }
                             DragAction::Draw => (),
                         }

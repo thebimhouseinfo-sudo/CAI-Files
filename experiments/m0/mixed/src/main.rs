@@ -361,7 +361,7 @@ fn zoom_pose_at_anchor(
         return false;
     }
     let anchor = origin + direction * distance;
-    let next_zoom = (pose.zoom * factor).clamp(0.25, 8.0);
+    let next_zoom = (pose.zoom * factor).clamp(0.05, 500.0);
     let actual_factor = next_zoom / pose.zoom;
     if actual_factor == 1.0 {
         return false;
@@ -821,7 +821,11 @@ fn show_ifc_view_pad(
                                 pose.frame = north_up_frame(target.frame);
                                 ui.ctx().data_mut(|d| d.remove::<std::time::Instant>(top_click_id));
                             } else {
-                                pose.frame = target.frame;
+                                pose.frame = camera_frame(
+                                    AxisFace::Top.vector(),
+                                    pose.frame.up,
+                                    pose.frame.right,
+                                );
                                 ui.ctx().data_mut(|d| d.insert_temp(top_click_id, now));
                             }
                         } else {
@@ -1069,7 +1073,7 @@ fn show_raster(
     mut zoom: f32,
     mut pan: egui::Vec2,
     turns: u8,
-    right_pan: bool,
+    left_pan: bool,
     continuous_next_height: Option<f32>,
     markup: &mut markup::Markup,
     page: markup::Page,
@@ -1131,9 +1135,9 @@ fn show_raster(
                     -max_pan_y
                 };
                 let next_y = pan.y + wheel.y;
-                if wheel.y < -12.0 && next_y <= -(extent.y * scale * 0.5 + available.y * 0.5) {
+                if wheel.y < -4.0 && next_y <= -(extent.y * scale * 0.5 + available.y * 0.5) {
                     page_step = Some(1);
-                } else if wheel.y > 12.0 && pan.y >= max_pan_y - 1.0 {
+                } else if wheel.y > 4.0 && pan.y >= max_pan_y - 1.0 {
                     page_step = Some(-1);
                 } else {
                     pan.y = next_y.clamp(min_pan_y, max_pan_y);
@@ -1143,7 +1147,7 @@ fn show_raster(
         }
     }
     if response.dragged_by(egui::PointerButton::Middle)
-        || (right_pan && response.dragged_by(egui::PointerButton::Secondary))
+        || (left_pan && markup.tool.is_none() && response.dragged_by(egui::PointerButton::Primary))
     {
         pan += response.drag_motion();
         activate = true;
@@ -1181,7 +1185,7 @@ impl Probe {
             .storage
             .and_then(|s| s.get_string("cai.favorite-folders.v1"));
         // The normal Explorer never loads the bundled demo files or creates a 3D model at startup.
-        let (rows, pdf, scene, gpu) = if demo {
+        let (rows, pdf, scene, gpu, sample_img) = if demo {
             let img = raster(base)?;
             let pdf = cc.egui_ctx.load_texture(
                 "sample-pdf",
@@ -1205,12 +1209,17 @@ impl Probe {
                     model,
                 }))),
                 Some(context),
+                Some(img),
             )
         } else {
-            (Vec::new(), None, None, None)
+            (Vec::new(), None, None, None, None)
         };
+        let mut shell = shell::Shell::new(base, theme, favorites, demo);
+        if let Some(img) = sample_img {
+            shell.seed_raster_cpu_image((0, 0), img);
+        }
         Ok(Self {
-            shell: shell::Shell::new(base, theme, favorites, demo),
+            shell,
             mode: 0,
             active: 0,
             rows,
@@ -1766,12 +1775,16 @@ impl Probe {
         } else {
             None
         };
-        let next_scaled_h = next_page.map(|(_, next_native)| {
-            let extent = raster_extent(primary.1, turns);
-            let fit_scale = raster_fit_scale(available, extent, fit);
-            raster_extent(next_native, turns).y * fit_scale * zoom
+        let extent = raster_extent(primary.1, turns);
+        let fit_scale = raster_fit_scale(available, extent, fit);
+        let scale = fit_scale * zoom;
+        let next_scaled_size = next_page.map(|(_, next_native)| {
+            let next_extent = raster_extent(next_native, turns);
+            let target_w = extent.x * scale;
+            let next_scale = target_w / next_extent.x.max(1.0);
+            next_extent * next_scale
         });
-        let right_pan = self.shell.right_pan;
+        let left_pan = self.shell.left_pan;
         let (activate, zoom, pan, page_step, captured, response) = show_raster(
             ui,
             primary.0,
@@ -1780,36 +1793,29 @@ impl Probe {
             zoom,
             pan,
             turns,
-            right_pan,
-            next_scaled_h,
+            left_pan,
+            next_scaled_size.map(|s| s.y),
             &mut self.shell.markup,
             page,
             self.active == index,
         );
+        if let (Some((next_tex, _)), Some(next_size)) = (next_page, next_scaled_size) {
+            let primary_h = extent.y * scale;
+            let next_rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    response.rect.center().x - next_size.x * 0.5 + pan.x,
+                    response.rect.center().y + primary_h * 0.5 + 12.0 + pan.y,
+                ),
+                next_size,
+            );
+            let painter = ui.painter().with_clip_rect(response.rect);
+            paint_raster(&painter, next_tex, next_rect, turns, 255);
+        }
         if let Some(captured_rect) = captured {
             self.shell
                 .capture_raster_region(ui.ctx(), page, captured_rect);
         }
-        if !right_pan || ui.input(|i| i.modifiers.shift) {
-            response.context_menu(|ui| self.shell.raster_context_menu(ui, index, page));
-        }
-        if let Some((next_tex, next_native)) = next_page {
-            let extent = raster_extent(primary.1, turns);
-            let fit_scale = raster_fit_scale(available, extent, fit);
-            let scale = fit_scale * zoom;
-            let primary_h = extent.y * scale;
-            let next_extent = raster_extent(next_native, turns);
-            let next_size = next_extent * scale;
-            let next_rect = egui::Rect::from_min_size(
-                egui::pos2(
-                    ui.max_rect().center().x - next_size.x * 0.5 + pan.x,
-                    ui.max_rect().center().y + primary_h * 0.5 + 10.0 + pan.y,
-                ),
-                next_size,
-            );
-            let painter = ui.painter().with_clip_rect(ui.max_rect());
-            paint_raster(&painter, next_tex, next_rect, turns, 255);
-        }
+        response.context_menu(|ui| self.shell.raster_context_menu(ui, index, page));
         self.shell.set_raster_view(index, zoom, pan);
         if let Some(step) = page_step {
             self.shell.step_pdf_page(ui.ctx(), index, step);
@@ -1889,6 +1895,20 @@ impl Probe {
                         _ => {
                             if self.shell.raster(index).is_some() {
                                 self.raster_pane(ui, index);
+                            } else if self.shell.is_html(index) && !self.shell.html_code_mode(index) {
+                                if let Some(rendered) = self.shell.html_rendered_text(index) {
+                                    egui::ScrollArea::vertical().show(ui, |ui| {
+                                        egui::Frame::new()
+                                            .inner_margin(egui::Margin::symmetric(20, 14))
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    egui::Label::new(egui::RichText::new(rendered).size(13.5))
+                                                        .wrap()
+                                                        .selectable(true),
+                                                );
+                                            });
+                                    });
+                                }
                             } else if let Some(body) = self.shell.text(index) {
                                 egui::ScrollArea::both().show(ui, |ui| {
                                     ui.add(

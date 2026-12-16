@@ -8,9 +8,12 @@ use std::{
 const MAX_PREVIEW_BYTES: u64 = 256 * 1024;
 
 pub(super) fn accepts(path: &Path) -> bool {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("txt") || s.eq_ignore_ascii_case("md"))
+    path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
+        s.eq_ignore_ascii_case("txt")
+            || s.eq_ignore_ascii_case("md")
+            || s.eq_ignore_ascii_case("html")
+            || s.eq_ignore_ascii_case("htm")
+    })
 }
 
 pub(super) fn read(path: &Path) -> io::Result<String> {

@@ -54,6 +54,9 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
     let mut total_entities = 0_usize;
 
     let model = extract_space(&doc, "*Model_Space", "Model".to_owned(), true, &mut total_entities);
+    let model_segments = model.segments.clone();
+    let model_min = model.min;
+    let model_max = model.max;
     spaces.push(model);
 
     let mut layouts: Vec<(String, String)> = Vec::new();
@@ -83,10 +86,35 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
     }
     layouts.sort_by(|a, b| a.1.cmp(&b.1));
     for (block_name, label) in layouts {
-        let space = extract_space(&doc, &block_name, label, false, &mut total_entities);
-        if !space.segments.is_empty() || !space.texts.is_empty() {
-            spaces.push(space);
+        let mut space = extract_space(&doc, &block_name, label, false, &mut total_entities);
+        // Project Model_Space into any Paper Space viewports so sheets show actual drawing content.
+        for entity in doc.entities_in_block(&block_name) {
+            if let EntityType::Viewport(vp) = entity {
+                if vp.id > 1 && vp.width > 0.0 && vp.height > 0.0 && !model_segments.is_empty() {
+                    let mw = (model_max[0] - model_min[0]).max(1e-3) as f64;
+                    let mh = (model_max[1] - model_min[1]).max(1e-3) as f64;
+                    let mcx = (model_min[0] + model_max[0]) as f64 * 0.5;
+                    let mcy = (model_min[1] + model_max[1]) as f64 * 0.5;
+                    let scale = ((vp.width * 0.9) / mw).min((vp.height * 0.9) / mh);
+                    let half_w = vp.width * 0.5;
+                    let half_h = vp.height * 0.5;
+                    for &(a, b, color) in &model_segments {
+                        let ax = vp.center.x + (f64::from(a[0]) - mcx) * scale;
+                        let ay = vp.center.y + (f64::from(a[1]) - mcy) * scale;
+                        let bx = vp.center.x + (f64::from(b[0]) - mcx) * scale;
+                        let by = vp.center.y + (f64::from(b[1]) - mcy) * scale;
+                        if (ax - vp.center.x).abs() <= half_w
+                            && (ay - vp.center.y).abs() <= half_h
+                            && (bx - vp.center.x).abs() <= half_w
+                            && (by - vp.center.y).abs() <= half_h
+                        {
+                            push_seg(&mut space, [ax as f32, ay as f32], [bx as f32, by as f32], color);
+                        }
+                    }
+                }
+            }
         }
+        spaces.push(space);
     }
 
     Ok(CadDrawing {
@@ -109,6 +137,69 @@ fn aci_color(color: acadrust::Color) -> Color32 {
         8 | 9 => Color32::from_rgb(145, 152, 162),
         _ => Color32::from_rgb(215, 222, 232),
     }
+}
+
+fn clean_mtext(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '{' || c == '}' {
+            i += 1;
+            continue;
+        }
+        if c == '\\' && i + 1 < chars.len() {
+            let next = chars[i + 1];
+            if next == 'P' || next == 'p' {
+                out.push('\n');
+                i += 2;
+                continue;
+            }
+            if next == '~' {
+                out.push(' ');
+                i += 2;
+                continue;
+            }
+            if matches!(next, 'f' | 'F' | 'H' | 'W' | 'Q' | 'T' | 'C' | 'A' | 'p') {
+                i += 2;
+                while i < chars.len() && chars[i] != ';' {
+                    i += 1;
+                }
+                if i < chars.len() && chars[i] == ';' {
+                    i += 1;
+                }
+                continue;
+            }
+            if matches!(next, 'L' | 'l' | 'O' | 'o' | 'K' | 'k') {
+                i += 2;
+                continue;
+            }
+        }
+        if c == '%' && i + 2 < chars.len() && chars[i + 1] == '%' {
+            match chars[i + 2] {
+                'd' | 'D' => {
+                    out.push('°');
+                    i += 3;
+                    continue;
+                }
+                'c' | 'C' => {
+                    out.push('Ø');
+                    i += 3;
+                    continue;
+                }
+                'p' | 'P' => {
+                    out.push('±');
+                    i += 3;
+                    continue;
+                }
+                _ => (),
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out.trim().to_owned()
 }
 
 #[derive(Clone, Copy)]
@@ -271,25 +362,27 @@ fn collect_entity(
             }
         }
         EntityType::Text(t) => {
-            if !t.value.trim().is_empty() {
+            let cleaned = clean_mtext(&t.value);
+            if !cleaned.is_empty() {
                 let color = aci_color(t.common.color);
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
                 space.texts.push((
                     pos,
                     (t.height * xf.sy.abs()).max(1.0) as f32,
-                    t.value.clone(),
+                    cleaned,
                     color,
                 ));
             }
         }
         EntityType::MText(t) => {
-            if !t.value.trim().is_empty() {
+            let cleaned = clean_mtext(&t.value);
+            if !cleaned.is_empty() {
                 let color = aci_color(t.common.color);
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
                 space.texts.push((
                     pos,
                     (t.height * xf.sy.abs()).max(1.0) as f32,
-                    t.value.clone(),
+                    cleaned,
                     color,
                 ));
             }

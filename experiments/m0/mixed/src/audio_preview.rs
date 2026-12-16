@@ -48,6 +48,7 @@ enum AudioCmd {
     Stop,
     SetVolume(f32),
     SetLoop(bool),
+    AppendTracks(Vec<PathBuf>),
     Shutdown,
 }
 
@@ -91,6 +92,14 @@ impl AudioSession {
         let _ = self.tx.send(AudioCmd::SetLoop(loop_playlist));
     }
 
+    pub fn append_tracks(&mut self, new_tracks: Vec<PathBuf>) {
+        if new_tracks.is_empty() {
+            return;
+        }
+        self.tracks.extend(new_tracks.clone());
+        let _ = self.tx.send(AudioCmd::AppendTracks(new_tracks));
+    }
+
     pub fn snapshot(&self) -> AudioState {
         self.state.lock().map(|g| g.clone()).unwrap_or(AudioState {
             current: 0,
@@ -122,7 +131,7 @@ fn load_into_sink(
 }
 
 fn audio_worker(
-    tracks: Vec<PathBuf>,
+    mut tracks: Vec<PathBuf>,
     state: Arc<Mutex<AudioState>>,
     rx: mpsc::Receiver<AudioCmd>,
 ) {
@@ -221,6 +230,9 @@ fn audio_worker(
                     if let Ok(mut g) = state.lock() {
                         g.loop_playlist = loop_playlist;
                     }
+                }
+                AudioCmd::AppendTracks(extra) => {
+                    tracks.extend(extra);
                 }
             }
         }

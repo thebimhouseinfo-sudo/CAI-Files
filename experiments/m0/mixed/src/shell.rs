@@ -386,7 +386,9 @@ pub(super) struct Shell {
     pdf_page_cache: HashMap<(usize, u32), egui::TextureHandle>,
     raster_cpu_images: HashMap<super::markup::Page, Arc<image::RgbaImage>>,
     combined_pdfs: HashMap<usize, Vec<(PathBuf, u32)>>,
-    pub(super) right_pan: bool,
+    pub(super) left_pan: bool,
+    cad_bw: bool,
+    html_code_mode: HashMap<usize, bool>,
     pub(super) markup: super::markup::Markup,
     comparisons: HashMap<usize, Comparison>,
     pub(super) theme: Mode,
@@ -646,6 +648,8 @@ struct ExcelSheetView {
     hidden_rows: BTreeSet<usize>,
     hidden_columns: BTreeSet<usize>,
     column_widths: HashMap<usize, f32>,
+    column_filters: HashMap<usize, BTreeSet<String>>,
+    filter_search: String,
     zoom: f32,
 }
 
@@ -659,6 +663,8 @@ impl Default for ExcelSheetView {
             hidden_rows: BTreeSet::new(),
             hidden_columns: BTreeSet::new(),
             column_widths: HashMap::new(),
+            column_filters: HashMap::new(),
+            filter_search: String::new(),
             zoom: 1.0,
         }
     }
@@ -989,7 +995,9 @@ impl Shell {
             pdf_page_cache: HashMap::new(),
             raster_cpu_images: HashMap::new(),
             combined_pdfs: HashMap::new(),
-            right_pan: false,
+            left_pan: true,
+            cad_bw: false,
+            html_code_mode: HashMap::new(),
             markup: Default::default(),
             comparisons: HashMap::new(),
             theme,
@@ -2226,13 +2234,6 @@ impl Shell {
                             self.open_audio_playlist(active, vec![path.clone()], true);
                             ui.close();
                         }
-                        if self.selected_files.len() > 1 && self.selected_files.iter().all(|p| super::audio_preview::accepts(p)) {
-                            if ui.button(format!("Play Together (Playlist, {} tracks)", self.selected_files.len())).clicked() {
-                                let tracks: Vec<PathBuf> = self.selected_files.iter().cloned().collect();
-                                self.open_audio_playlist(active, tracks, true);
-                                ui.close();
-                            }
-                        }
                         self.file_actions(ui, &path);
                     }); }
                 } else if entry.kind == Kind::File && super::audio_preview::accepts_video(&path) {
@@ -2378,6 +2379,11 @@ impl Shell {
                     .as_ref()
                     .is_none_or(|matches| matches.binary_search(row).is_ok())
             })
+            .filter(|&row| {
+                view.column_filters.iter().all(|(&col, allowed)| {
+                    allowed.contains(sheet.cell(row, col))
+                })
+            })
             .collect();
         let visible_columns: Vec<usize> = (0..sheet.columns)
             .filter(|column| !view.hidden_columns.contains(column))
@@ -2466,6 +2472,67 @@ impl Shell {
                                         Some(CellRange::new((0, column), (last_row, column)));
                                     interacted = true;
                                 }
+                                let col_filtered = view.column_filters.contains_key(&column);
+                                if col_filtered {
+                                    ui.painter().circle_filled(
+                                        egui::pos2(rect.right() - 7.0, rect.center().y),
+                                        3.0,
+                                        p.accent,
+                                    );
+                                }
+                                resp.context_menu(|ui| {
+                                    ui.strong(format!("Filter Column {label}"));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut view.filter_search)
+                                            .hint_text("Search values")
+                                            .desired_width(150.0),
+                                    );
+                                    let mut unique: BTreeSet<String> = BTreeSet::new();
+                                    for r in 0..sheet.rows.len() {
+                                        unique.insert(sheet.cell(r, column).to_owned());
+                                        if unique.len() >= 200 {
+                                            break;
+                                        }
+                                    }
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("Select All").clicked() {
+                                            view.column_filters.remove(&column);
+                                        }
+                                        if ui.small_button("Clear None").clicked() {
+                                            view.column_filters.insert(column, BTreeSet::new());
+                                        }
+                                    });
+                                    ui.separator();
+                                    let q = view.filter_search.trim().to_lowercase();
+                                    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                                        for val in &unique {
+                                            if !q.is_empty() && !val.to_lowercase().contains(&q) {
+                                                continue;
+                                            }
+                                            let mut checked = view
+                                                .column_filters
+                                                .get(&column)
+                                                .is_none_or(|set| set.contains(val));
+                                            let display_val =
+                                                if val.is_empty() { "(Blanks)" } else { val.as_str() };
+                                            if ui.checkbox(&mut checked, display_val).changed() {
+                                                let set = view
+                                                    .column_filters
+                                                    .entry(column)
+                                                    .or_insert_with(|| unique.clone());
+                                                if checked {
+                                                    set.insert(val.clone());
+                                                    if set.len() == unique.len() {
+                                                        view.column_filters.remove(&column);
+                                                    }
+                                                } else {
+                                                    set.remove(val);
+                                                }
+                                            }
+                                        }
+                                    });
+                                    interacted = true;
+                                });
                             }
                         });
                         egui::ScrollArea::vertical()
@@ -2669,8 +2736,8 @@ impl Shell {
         ribbon_group(ui, "FILTER", p, |ui| {
             let filter = ui.add(
                 egui::TextEdit::singleline(&mut view.filter)
-                    .desired_width(140.0)
-                    .hint_text("Find / filter"),
+                    .desired_width(130.0)
+                    .hint_text("Search sheet"),
             );
             if filter.changed() {
                 let query = view.filter.to_lowercase();
@@ -2690,14 +2757,87 @@ impl Shell {
                     )
                 };
             }
-            if ui.button("Clear").clicked() {
+            let active_col = view.selection.map(|s| s.bounds().1);
+            if let Some(col) = active_col {
+                let col_name = spreadsheet_column_name(col);
+                let has_col_filter = view.column_filters.contains_key(&col);
+                ui.menu_button(
+                    if has_col_filter {
+                        format!("Filter {col_name}*")
+                    } else {
+                        format!("Filter {col_name}")
+                    },
+                    |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut view.filter_search)
+                                .hint_text("Search values")
+                                .desired_width(150.0),
+                        );
+                        let mut unique: BTreeSet<String> = BTreeSet::new();
+                        for r in 0..sheet.rows.len() {
+                            unique.insert(sheet.cell(r, col).to_owned());
+                            if unique.len() >= 200 {
+                                break;
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Select All").clicked() {
+                                view.column_filters.remove(&col);
+                            }
+                            if ui.small_button("Clear None").clicked() {
+                                view.column_filters.insert(col, BTreeSet::new());
+                            }
+                        });
+                        ui.separator();
+                        let q = view.filter_search.trim().to_lowercase();
+                        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                            for val in &unique {
+                                if !q.is_empty() && !val.to_lowercase().contains(&q) {
+                                    continue;
+                                }
+                                let mut checked = view
+                                    .column_filters
+                                    .get(&col)
+                                    .is_none_or(|set| set.contains(val));
+                                let display_val =
+                                    if val.is_empty() { "(Blanks)" } else { val.as_str() };
+                                if ui.checkbox(&mut checked, display_val).changed() {
+                                    let set = view
+                                        .column_filters
+                                        .entry(col)
+                                        .or_insert_with(|| unique.clone());
+                                    if checked {
+                                        set.insert(val.clone());
+                                        if set.len() == unique.len() {
+                                            view.column_filters.remove(&col);
+                                        }
+                                    } else {
+                                        set.remove(val);
+                                    }
+                                }
+                            }
+                        });
+                    },
+                )
+                .response
+                .on_hover_text("Excel-style column value filter (or right-click column header)");
+            }
+            if (!view.filter.is_empty() || !view.column_filters.is_empty())
+                && ui
+                    .button("Clear")
+                    .on_hover_text("Clear all sheet and column filters")
+                    .clicked()
+            {
                 view.filter.clear();
+                view.filter_search.clear();
                 view.matching_rows = None;
+                view.column_filters.clear();
             }
         });
         ribbon_group(ui, "CELLS & VIEW", p, |ui| {
             if ui
-                .add_enabled(view.selection.is_some(), egui::Button::new("Copy Range"))
+                .add_enabled(view.selection.is_some(), egui::Button::new("Copy"))
+                .on_hover_text("Copy selected range (Ctrl+C)")
                 .clicked()
             {
                 if let Some(selection) = view.selection {
@@ -2706,41 +2846,53 @@ impl Shell {
                     }
                 }
             }
+            let has_hidden_rows = !view.hidden_rows.is_empty();
+            let row_toggle_label = if has_hidden_rows && view.selection.is_none() {
+                "Unhide Rows"
+            } else if has_hidden_rows {
+                "Unhide Rows"
+            } else {
+                "Hide Rows"
+            };
             if ui
-                .add_enabled(view.selection.is_some(), egui::Button::new("Hide Rows"))
+                .add_enabled(
+                    has_hidden_rows || view.selection.is_some(),
+                    egui::Button::new(row_toggle_label),
+                )
+                .on_hover_text("Toggle Hide / Unhide rows")
                 .clicked()
             {
-                if let Some(selection) = view.selection {
+                if has_hidden_rows {
+                    view.hidden_rows.clear();
+                } else if let Some(selection) = view.selection {
                     let (top, _, bottom, _) = selection.bounds();
                     view.hidden_rows.extend(top..=bottom);
                 }
             }
+            let has_hidden_cols = !view.hidden_columns.is_empty();
+            let col_toggle_label = if has_hidden_cols {
+                "Unhide Cols"
+            } else {
+                "Hide Cols"
+            };
             if ui
-                .add_enabled(!view.hidden_rows.is_empty(), egui::Button::new("Unhide Rows"))
+                .add_enabled(
+                    has_hidden_cols || view.selection.is_some(),
+                    egui::Button::new(col_toggle_label),
+                )
+                .on_hover_text("Toggle Hide / Unhide columns")
                 .clicked()
             {
-                view.hidden_rows.clear();
-            }
-            if ui
-                .add_enabled(view.selection.is_some(), egui::Button::new("Hide Cols"))
-                .clicked()
-            {
-                if let Some(selection) = view.selection {
+                if has_hidden_cols {
+                    view.hidden_columns.clear();
+                } else if let Some(selection) = view.selection {
                     let (_, left, _, right) = selection.bounds();
                     view.hidden_columns.extend(left..=right);
                 }
             }
             if ui
-                .add_enabled(
-                    !view.hidden_columns.is_empty(),
-                    egui::Button::new("Unhide Cols"),
-                )
-                .clicked()
-            {
-                view.hidden_columns.clear();
-            }
-            if ui
                 .add_enabled(view.selection.is_some(), egui::Button::new("Auto-Fit"))
+                .on_hover_text("Auto-fit selected column widths")
                 .clicked()
             {
                 if let Some((_, left, _, right)) = view.selection.map(CellRange::bounds) {
@@ -2752,11 +2904,31 @@ impl Shell {
             }
         });
         ribbon_group(ui, "ZOOM", p, |ui| {
-            if ui.small_button("−").clicked() {
+            if icon_button(
+                ui,
+                Glyph::ZoomOut,
+                "Zoom out",
+                false,
+                egui::vec2(24.0, 22.0),
+                p.selected,
+                p.tab_indicator,
+            )
+            .clicked()
+            {
                 view.zoom = (view.zoom / 1.1).clamp(0.6, 2.0);
             }
             ui.label(format!("{:.0}%", view.zoom * 100.0));
-            if ui.small_button("+").clicked() {
+            if icon_button(
+                ui,
+                Glyph::ZoomIn,
+                "Zoom in",
+                false,
+                egui::vec2(24.0, 22.0),
+                p.selected,
+                p.tab_indicator,
+            )
+            .clicked()
+            {
                 view.zoom = (view.zoom * 1.1).clamp(0.6, 2.0);
             }
         });
@@ -2961,6 +3133,21 @@ impl Shell {
         };
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, p.workspace);
+        let bw = self.cad_bw;
+        let light_mode = self.theme == Mode::Light;
+        let map_color = |c: Color32| -> Color32 {
+            if bw {
+                if light_mode {
+                    Color32::from_rgb(20, 24, 30)
+                } else {
+                    Color32::from_rgb(232, 238, 246)
+                }
+            } else if light_mode && c.r() > 195 && c.g() > 195 && c.b() > 195 {
+                Color32::from_rgb(24, 30, 38)
+            } else {
+                c
+            }
+        };
         for &(a, b, color) in &space.segments {
             let sa = to_screen(a);
             let sb = to_screen(b);
@@ -2975,7 +3162,7 @@ impl Shell {
             {
                 continue;
             }
-            painter.line_segment([sa, sb], egui::Stroke::new(1.0, color));
+            painter.line_segment([sa, sb], egui::Stroke::new(1.0, map_color(color)));
         }
         for (pos, h, text, color) in &space.texts {
             let px_h = (*h * scale).clamp(6.0, 36.0);
@@ -2991,7 +3178,7 @@ impl Shell {
                 egui::Align2::LEFT_BOTTOM,
                 text,
                 egui::FontId::proportional(px_h),
-                *color,
+                map_color(*color),
             );
         }
 
@@ -3029,12 +3216,15 @@ impl Shell {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         let mut interacted = false;
-        egui::Frame::new()
+        let frame_resp = egui::Frame::new()
             .inner_margin(egui::Margin::same(16))
             .show(ui, |ui| {
-                ui.strong(format!("AUDIO PLAYLIST ({} tracks)", session.tracks.len()));
+                ui.strong(format!(
+                    "AUDIO PLAYLIST ({} tracks — drag audio files here to queue)",
+                    session.tracks.len()
+                ));
                 ui.add_space(6.0);
-                if let Some(current_path) = session.tracks.get(state.current) {
+                if let Some(current_path) = session.tracks.get(state.current).cloned() {
                     let name = current_path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -3044,47 +3234,62 @@ impl Shell {
                             .size(15.0)
                             .color(p.accent),
                     );
-                }
-                if let Some(err) = &state.error {
-                    ui.label(RichText::new(err).color(Color32::from_rgb(220, 110, 110)));
+                    if let Some(err) = &state.error {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Cannot decode natively: {err}"))
+                                    .color(Color32::from_rgb(220, 110, 110)),
+                            );
+                            if ui.button("Open in System Player").clicked() {
+                                let _ = folder_tree::open_associated(&current_path);
+                                interacted = true;
+                            }
+                        });
+                    }
                 }
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(state.current > 0, egui::Button::new("Prev"))
-                        .clicked()
-                    {
-                        session.play_index(state.current.saturating_sub(1));
-                        interacted = true;
-                    }
-                    let play_label = if state.playing { "Pause" } else { "Play" };
-                    if ui.button(play_label).clicked() {
-                        session.toggle_pause();
-                        interacted = true;
-                    }
-                    if ui
-                        .add_enabled(
-                            state.current + 1 < session.tracks.len(),
-                            egui::Button::new("Next"),
-                        )
-                        .clicked()
-                    {
-                        session.play_index(state.current + 1);
-                        interacted = true;
-                    }
-                    let mut loop_on = state.loop_playlist;
-                    if ui.checkbox(&mut loop_on, "Loop").changed() {
-                        session.set_loop(loop_on);
-                        interacted = true;
-                    }
-                    let mut vol = state.volume;
-                    if ui
-                        .add(egui::Slider::new(&mut vol, 0.0..=1.5).text("Vol"))
-                        .changed()
-                    {
-                        session.set_volume(vol);
-                        interacted = true;
-                    }
+                ui.scope(|ui| {
+                    let v = &mut ui.style_mut().visuals;
+                    v.widgets.inactive.bg_fill = Color32::from_rgb(55, 60, 68);
+                    v.widgets.inactive.bg_stroke =
+                        egui::Stroke::new(1.0, Color32::from_rgb(90, 98, 110));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(state.current > 0, egui::Button::new("|< Prev"))
+                            .clicked()
+                        {
+                            session.play_index(state.current.saturating_sub(1));
+                            interacted = true;
+                        }
+                        let play_label = if state.playing { "|| Pause" } else { "> Play" };
+                        if ui.button(play_label).clicked() {
+                            session.toggle_pause();
+                            interacted = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                state.current + 1 < session.tracks.len(),
+                                egui::Button::new("Next >|"),
+                            )
+                            .clicked()
+                        {
+                            session.play_index(state.current + 1);
+                            interacted = true;
+                        }
+                        let mut loop_on = state.loop_playlist;
+                        if ui.checkbox(&mut loop_on, "Loop").changed() {
+                            session.set_loop(loop_on);
+                            interacted = true;
+                        }
+                        let mut vol = state.volume;
+                        if ui
+                            .add(egui::Slider::new(&mut vol, 0.0..=1.5).text("Vol"))
+                            .changed()
+                        {
+                            session.set_volume(vol);
+                            interacted = true;
+                        }
+                    });
                 });
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -3093,15 +3298,17 @@ impl Shell {
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_else(|| track.display().to_string());
-                        let prefix = if i == state.current && state.playing {
-                            "▶ "
+                        let status = if i == state.current && state.playing {
+                            "[Playing] "
+                        } else if i == state.current {
+                            "[Paused] "
                         } else {
                             ""
                         };
                         if ui
                             .selectable_label(
                                 i == state.current,
-                                format!("{prefix}{}. {name}", i + 1),
+                                format!("{status}{}. {name}", i + 1),
                             )
                             .clicked()
                         {
@@ -3111,6 +3318,17 @@ impl Shell {
                     }
                 });
             });
+        if let Some(dropped) = frame_resp.response.dnd_release_payload::<Vec<PathBuf>>() {
+            let extra: Vec<PathBuf> = dropped
+                .iter()
+                .filter(|p| super::audio_preview::accepts(p))
+                .cloned()
+                .collect();
+            if !extra.is_empty() {
+                session.append_tracks(extra);
+                interacted = true;
+            }
+        }
         interacted
     }
     pub(super) fn video_pane(&mut self, ui: &mut egui::Ui, index: usize) -> bool {
@@ -3863,15 +4081,80 @@ impl Shell {
             ui.close();
         }
         ui.separator();
-        let mode_label = if self.right_pan {
-            "Right-Click: Switch to Menu/Select"
+        let mode_label = if self.left_pan {
+            "Left-Drag: Switch to Select"
         } else {
-            "Right-Click: Switch to Pan"
+            "Left-Drag: Switch to Pan"
         };
         if ui.button(mode_label).clicked() {
-            self.right_pan = !self.right_pan;
+            self.left_pan = !self.left_pan;
             ui.close();
         }
+    }
+    pub(super) fn seed_raster_cpu_image(
+        &mut self,
+        page: super::markup::Page,
+        image: image::RgbaImage,
+    ) {
+        self.raster_cpu_images.insert(page, Arc::new(image));
+    }
+    pub(super) fn is_html(&self, index: usize) -> bool {
+        self.documents.get(&index).is_some_and(|d| {
+            d.path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")
+                })
+        })
+    }
+    pub(super) fn html_code_mode(&self, index: usize) -> bool {
+        self.html_code_mode.get(&index).copied().unwrap_or(false)
+    }
+    pub(super) fn html_rendered_text(&self, index: usize) -> Option<String> {
+        let raw = self.text(index)?;
+        let mut out = String::with_capacity(raw.len());
+        let mut in_tag = false;
+        let mut skip_block = false;
+        let lower = raw.to_ascii_lowercase();
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if !in_tag && lower[i..].starts_with("<script") {
+                skip_block = true;
+                in_tag = true;
+            } else if !in_tag && lower[i..].starts_with("<style") {
+                skip_block = true;
+                in_tag = true;
+            } else if skip_block && lower[i..].starts_with("</script>") {
+                skip_block = false;
+                i += 9;
+                continue;
+            } else if skip_block && lower[i..].starts_with("</style>") {
+                skip_block = false;
+                i += 8;
+                continue;
+            }
+            let ch = raw[i..].chars().next()?;
+            if ch == '<' {
+                in_tag = true;
+            } else if ch == '>' {
+                in_tag = false;
+                if !skip_block && !out.ends_with('\n') {
+                    out.push(' ');
+                }
+            } else if !in_tag && !skip_block {
+                out.push(ch);
+            }
+            i += ch.len_utf8();
+        }
+        let cleaned = out
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"");
+        Some(cleaned)
     }
     pub(super) fn capture_raster_region(
         &mut self,
@@ -3968,10 +4251,17 @@ impl Shell {
     }
 
     pub(super) fn zoom_controls(&mut self, ui: &mut egui::Ui, index: usize) {
-        if ui
-            .button("Rotate Left 90°")
-            .on_hover_text("Rotate view counter-clockwise; source file unchanged")
-            .clicked()
+        let p = self.theme.palette();
+        if icon_button(
+            ui,
+            Glyph::RotateLeft,
+            "Rotate Left 90° (source file unchanged)",
+            false,
+            egui::vec2(24.0, 22.0),
+            p.selected,
+            p.tab_indicator,
+        )
+        .clicked()
         {
             let next = (self.raster_quarter_turns(index) + 3) % 4;
             if next == 0 {
@@ -3983,10 +4273,16 @@ impl Shell {
                 compare.rotate_alignment(false);
             }
         }
-        if ui
-            .button("Rotate Right 90°")
-            .on_hover_text("Rotate view clockwise; source file unchanged")
-            .clicked()
+        if icon_button(
+            ui,
+            Glyph::RotateRight,
+            "Rotate Right 90° (source file unchanged)",
+            false,
+            egui::vec2(24.0, 22.0),
+            p.selected,
+            p.tab_indicator,
+        )
+        .clicked()
         {
             let next = (self.raster_quarter_turns(index) + 1) % 4;
             if next == 0 {
@@ -3998,16 +4294,56 @@ impl Shell {
                 compare.rotate_alignment(true);
             }
         }
-        if ui.button("Fit Page").clicked() {
+        if icon_button(
+            ui,
+            Glyph::Fit,
+            "Fit Page",
+            false,
+            egui::vec2(24.0, 22.0),
+            p.selected,
+            p.tab_indicator,
+        )
+        .clicked()
+        {
             self.fit_page(index);
         }
-        if ui.button("Fit Width").clicked() {
+        if icon_button(
+            ui,
+            Glyph::FitWidth,
+            "Fit Width",
+            false,
+            egui::vec2(24.0, 22.0),
+            p.selected,
+            p.tab_indicator,
+        )
+        .clicked()
+        {
             self.fit_width(index);
         }
-        if ui.button("Zoom +").clicked() {
+        if icon_button(
+            ui,
+            Glyph::ZoomIn,
+            "Zoom In",
+            false,
+            egui::vec2(24.0, 22.0),
+            p.selected,
+            p.tab_indicator,
+        )
+        .clicked()
+        {
             self.change_zoom(index, Some(1.2));
         }
-        if ui.button("Zoom −").clicked() {
+        if icon_button(
+            ui,
+            Glyph::ZoomOut,
+            "Zoom Out",
+            false,
+            egui::vec2(24.0, 22.0),
+            p.selected,
+            p.tab_indicator,
+        )
+        .clicked()
+        {
             self.change_zoom(index, Some(1.0 / 1.2));
         }
         let pct = format!("{:.0}%", self.raster_zoom(index) * 100.0);
@@ -4018,31 +4354,31 @@ impl Shell {
         {
             self.change_zoom(index, None);
         }
-            if self.pdf_page(index).is_some() {
-                let continuous = self.pdf_continuous(index);
-                if ui
-                    .selectable_label(!continuous, "Single")
-                    .on_hover_text("Single page view")
-                    .clicked()
-                {
-                    self.pdf_continuous.insert(index, false);
-                }
-                if ui
-                    .selectable_label(continuous, "Continuous")
-                    .on_hover_text("Continuous 2-page scroll view")
-                    .clicked()
-                {
-                    self.pdf_continuous.insert(index, true);
-                }
-            }
+        if self.pdf_page(index).is_some() {
+            let continuous = self.pdf_continuous(index);
             if ui
-                .selectable_label(self.right_pan, "R-Pan")
-                .on_hover_text("Toggle right-click drag between Pan and Context Menu")
+                .selectable_label(!continuous, "Single")
+                .on_hover_text("Single page view")
                 .clicked()
             {
-                self.right_pan = !self.right_pan;
+                self.pdf_continuous.insert(index, false);
+            }
+            if ui
+                .selectable_label(continuous, "Continuous")
+                .on_hover_text("Continuous multi-page scroll view")
+                .clicked()
+            {
+                self.pdf_continuous.insert(index, true);
             }
         }
+        if ui
+            .selectable_label(self.left_pan, if self.left_pan { "Pan" } else { "Select" })
+            .on_hover_text("Left-drag mode: Pan or Select (also in right-click menu)")
+            .clicked()
+        {
+            self.left_pan = !self.left_pan;
+        }
+    }
     fn open(&mut self, active: &mut usize, index: usize, new_tab: bool) {
         self.discard_raster();
         if !self.tabs.contains(&index) {
@@ -4321,6 +4657,8 @@ impl Probe {
                                             self.shell.excel_ribbon_controls(ui, self.active);
                                         }
                                         _ if self.shell.has_cad(self.active) => {
+                                            let mut toggle_bw = false;
+                                            let bw_on = self.shell.cad_bw;
                                             if let Some(DocumentBody::Cad(session)) = self
                                                 .shell
                                                 .documents
@@ -4331,20 +4669,57 @@ impl Probe {
                                                     .active_space
                                                     .min(session.views.len().saturating_sub(1));
                                                 ribbon_group(ui, "CAD VIEW", p, |ui| {
-                                                    if ui.button("Fit").clicked() {
+                                                    if icon_button(
+                                                        ui,
+                                                        Glyph::Fit,
+                                                        "Fit drawing to view",
+                                                        false,
+                                                        egui::vec2(24.0, 22.0),
+                                                        p.selected,
+                                                        p.tab_indicator,
+                                                    )
+                                                    .clicked()
+                                                    {
                                                         if let Some(v) = session.views.get_mut(idx) {
                                                             *v = (1.0, egui::Vec2::ZERO);
                                                         }
                                                     }
-                                                    if ui.button("Zoom +").clicked() {
+                                                    if icon_button(
+                                                        ui,
+                                                        Glyph::ZoomIn,
+                                                        "Zoom in",
+                                                        false,
+                                                        egui::vec2(24.0, 22.0),
+                                                        p.selected,
+                                                        p.tab_indicator,
+                                                    )
+                                                    .clicked()
+                                                    {
                                                         if let Some(v) = session.views.get_mut(idx) {
                                                             v.0 = (v.0 * 1.25).clamp(0.05, 200.0);
                                                         }
                                                     }
-                                                    if ui.button("Zoom −").clicked() {
+                                                    if icon_button(
+                                                        ui,
+                                                        Glyph::ZoomOut,
+                                                        "Zoom out",
+                                                        false,
+                                                        egui::vec2(24.0, 22.0),
+                                                        p.selected,
+                                                        p.tab_indicator,
+                                                    )
+                                                    .clicked()
+                                                    {
                                                         if let Some(v) = session.views.get_mut(idx) {
                                                             v.0 = (v.0 / 1.25).clamp(0.05, 200.0);
                                                         }
+                                                    }
+                                                    if ui
+                                                        .selectable_label(bw_on, "B&W")
+                                                        .on_hover_text("Toggle Monochrome Black & White mode")
+                                                        .clicked()
+                                                    {
+                                                        toggle_bw = true;
                                                     }
                                                 });
                                                 ribbon_group(ui, "SPACES", p, |ui| {
@@ -4362,12 +4737,29 @@ impl Probe {
                                                         }
                                                     }
                                                 });
-                                                ribbon_group(ui, "NAVIGATION", p, |ui| {
-                                                    ui.weak(
-                                                        "Wheel: zoom  |  Drag: pan  |  Double-click: fit",
-                                                    );
-                                                });
                                             }
+                                            if toggle_bw {
+                                                self.shell.cad_bw = !self.shell.cad_bw;
+                                            }
+                                        }
+                                        _ if self.shell.is_html(self.active) => {
+                                            let code_mode = self.shell.html_code_mode(self.active);
+                                            ribbon_group(ui, "HTML", p, |ui| {
+                                                if ui
+                                                    .selectable_label(!code_mode, "Render")
+                                                    .on_hover_text("Readable text view (scripts isolated)")
+                                                    .clicked()
+                                                {
+                                                    self.shell.html_code_mode.insert(self.active, false);
+                                                }
+                                                if ui
+                                                    .selectable_label(code_mode, "Code")
+                                                    .on_hover_text("Raw HTML source view")
+                                                    .clicked()
+                                                {
+                                                    self.shell.html_code_mode.insert(self.active, true);
+                                                }
+                                            });
                                         }
                                         _ if self.shell.has_docx(self.active) => {
                                             ui.label("DOCX text preview • Read only");
@@ -4784,26 +5176,41 @@ impl Probe {
                         if icon_button(
                             ui,
                             Glyph::ExpandAll,
-                            "Expand loaded folders",
+                            "Expand folders (2 levels)",
                             false,
                             egui::vec2(24.0, 22.0),
                             p.selected,
                             p.tab_indicator,
                         )
                         .clicked()
+                            && !self.shell.at_home
                         {
-                            let keys: Vec<PathBuf> =
-                                self.shell.folder_rows.keys().cloned().collect();
-                            for k in keys {
-                                let id = ui.make_persistent_id((self.shell.tree_epoch, &k));
-                                let mut state =
-                                    egui::collapsing_header::CollapsingState::load_with_default_open(
-                                        ui.ctx(),
-                                        id,
-                                        false,
-                                    );
-                                state.set_open(true);
-                                state.store(ui.ctx());
+                            let root_entries = self
+                                .shell
+                                .folder_rows
+                                .entry(current.clone())
+                                .or_insert_with(|| {
+                                    folder_tree::children(&current).map_err(|e| e.to_string())
+                                })
+                                .clone();
+                            if let Ok(entries) = root_entries {
+                                for entry in entries {
+                                    if entry.kind == Kind::Folder {
+                                        let sub = entry.path;
+                                        self.shell.folder_rows.entry(sub.clone()).or_insert_with(
+                                            || folder_tree::children(&sub).map_err(|e| e.to_string()),
+                                        );
+                                        let id = ui.make_persistent_id((self.shell.tree_epoch, &sub));
+                                        let mut state =
+                                            egui::collapsing_header::CollapsingState::load_with_default_open(
+                                                ui.ctx(),
+                                                id,
+                                                false,
+                                            );
+                                        state.set_open(true);
+                                        state.store(ui.ctx());
+                                    }
+                                }
                             }
                         }
                         if icon_button(
