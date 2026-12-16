@@ -1881,17 +1881,87 @@ impl Probe {
                             if self.shell.raster(index).is_some() {
                                 self.raster_pane(ui, index);
                             } else if self.shell.is_html(index) && !self.shell.html_code_mode(index) {
-                                if let Some(rendered) = self.shell.html_rendered_text(index) {
+                                if let Some(blocks) = self.shell.html_rendered_blocks(index) {
+                                    let p = self.shell.theme.palette();
                                     egui::ScrollArea::vertical().show(ui, |ui| {
-                                        egui::Frame::new()
-                                            .inner_margin(egui::Margin::symmetric(20, 14))
-                                            .show(ui, |ui| {
-                                                ui.add(
-                                                    egui::Label::new(egui::RichText::new(rendered).size(13.5))
-                                                        .wrap()
-                                                        .selectable(true),
-                                                );
-                                            });
+                                        ui.vertical_centered(|ui| {
+                                            let w = (ui.available_width() - 32.0).min(820.0).max(240.0);
+                                            egui::Frame::new()
+                                                .fill(p.panel)
+                                                .stroke(egui::Stroke::new(1.0, p.border))
+                                                .corner_radius(3.0)
+                                                .inner_margin(egui::Margin::symmetric(28, 22))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(w);
+                                                    for (kind, text) in blocks {
+                                                        match kind {
+                                                            1..=4 => {
+                                                                let sz = match kind {
+                                                                    1 => 22.0,
+                                                                    2 => 18.0,
+                                                                    3 => 15.5,
+                                                                    _ => 14.0,
+                                                                };
+                                                                ui.add_space(6.0);
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new(text)
+                                                                            .size(sz)
+                                                                            .strong()
+                                                                            .color(p.primary),
+                                                                    )
+                                                                    .wrap()
+                                                                    .selectable(true),
+                                                                );
+                                                                ui.add_space(4.0);
+                                                            }
+                                                            5 => {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new(format!("  •  {text}"))
+                                                                            .size(13.5)
+                                                                            .color(p.primary),
+                                                                    )
+                                                                    .wrap()
+                                                                    .selectable(true),
+                                                                );
+                                                            }
+                                                            6 => {
+                                                                egui::Frame::new()
+                                                                    .fill(p.background)
+                                                                    .stroke(egui::Stroke::new(1.0, p.border))
+                                                                    .inner_margin(egui::Margin::same(10))
+                                                                    .show(ui, |ui| {
+                                                                        ui.add(
+                                                                            egui::Label::new(
+                                                                                egui::RichText::new(text)
+                                                                                    .monospace()
+                                                                                    .size(12.5),
+                                                                            )
+                                                                            .wrap()
+                                                                            .selectable(true),
+                                                                        );
+                                                                    });
+                                                            }
+                                                            7 => {
+                                                                ui.separator();
+                                                            }
+                                                            _ => {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new(text)
+                                                                            .size(13.5)
+                                                                            .color(p.primary),
+                                                                    )
+                                                                    .wrap()
+                                                                    .selectable(true),
+                                                                );
+                                                                ui.add_space(5.0);
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                        });
                                     });
                                 }
                             } else if let Some(body) = self.shell.text(index) {

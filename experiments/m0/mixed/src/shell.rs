@@ -3117,46 +3117,157 @@ impl Shell {
             ui.weak(format!("{} matching paragraph(s)", matches.len()));
         }
         let zoom = session.zoom;
-        let total_rows = matching.map_or(session.document.paragraphs.len(), <[usize]>::len);
         let p = self.theme.palette();
+        let paper_bg = Color32::WHITE;
+        let paper_ink = Color32::from_rgb(28, 32, 40);
+        let paper_border = Color32::from_rgb(205, 212, 222);
+        let table_header_bg = Color32::from_rgb(238, 242, 248);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    let doc_width = ui.available_width().min(860.0).max(200.0);
+                ui.vertical_centered(|ui| {
+                    let doc_width = (ui.available_width() - 32.0).min(780.0).max(240.0);
                     egui::Frame::new()
-                        .fill(p.panel)
-                        .stroke(egui::Stroke::new(1.0, p.border))
-                        .inner_margin(egui::Margin::symmetric(24, 18))
+                        .fill(paper_bg)
+                        .stroke(egui::Stroke::new(1.0, paper_border))
+                        .corner_radius(3.0)
+                        .inner_margin(egui::Margin::symmetric(36, 28))
                         .show(ui, |ui| {
                             ui.set_width(doc_width);
-                            for display_index in 0..total_rows {
-                                let index =
-                                    matching.map_or(display_index, |matches| matches[display_index]);
-                                let paragraph = &session.document.paragraphs[index];
-                                let matched = matching.is_some();
-                                if paragraph.is_empty() {
-                                    ui.add_space(6.0 * zoom);
-                                    continue;
+                            if let Some(matches) = matching {
+                                for &idx in matches {
+                                    let paragraph = &session.document.paragraphs[idx];
+                                    if paragraph.is_empty() {
+                                        continue;
+                                    }
+                                    let resp = ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(paragraph)
+                                                .size(13.5 * zoom)
+                                                .color(paper_ink)
+                                                .background_color(Color32::from_rgb(255, 242, 168)),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                    if resp.clicked() {
+                                        interacted = true;
+                                    }
+                                    ui.add_space(5.0 * zoom);
                                 }
-                                let resp = ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(paragraph)
-                                            .size(13.5 * zoom)
-                                            .color(p.primary)
-                                            .background_color(if matched {
-                                                egui::Color32::from_rgb(90, 75, 28)
+                            } else {
+                                for (b_idx, block) in session.document.blocks.iter().enumerate() {
+                                    match block {
+                                        super::docx_preview::DocBlock::Heading(lvl, text) => {
+                                            let sz = match lvl {
+                                                1 => 21.0,
+                                                2 => 17.5,
+                                                3 => 15.0,
+                                                _ => 13.5,
+                                            } * zoom;
+                                            ui.add_space(6.0 * zoom);
+                                            if ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(text)
+                                                            .size(sz)
+                                                            .strong()
+                                                            .color(paper_ink),
+                                                    )
+                                                    .wrap()
+                                                    .selectable(true),
+                                                )
+                                                .clicked()
+                                            {
+                                                interacted = true;
+                                            }
+                                            ui.add_space(4.0 * zoom);
+                                        }
+                                        super::docx_preview::DocBlock::Paragraph {
+                                            text,
+                                            bold,
+                                            italic,
+                                            bullet,
+                                        } => {
+                                            if text.trim().is_empty() {
+                                                ui.add_space(7.0 * zoom);
+                                                continue;
+                                            }
+                                            let shown = if *bullet {
+                                                format!("  •  {text}")
                                             } else {
-                                                egui::Color32::TRANSPARENT
-                                            }),
-                                    )
-                                    .wrap()
-                                    .selectable(true),
-                                );
-                                if resp.clicked() {
-                                    interacted = true;
+                                                text.clone()
+                                            };
+                                            let mut rt = egui::RichText::new(shown)
+                                                .size(13.0 * zoom)
+                                                .color(paper_ink);
+                                            if *bold {
+                                                rt = rt.strong();
+                                            }
+                                            if *italic {
+                                                rt = rt.italics();
+                                            }
+                                            if ui
+                                                .add(egui::Label::new(rt).wrap().selectable(true))
+                                                .clicked()
+                                            {
+                                                interacted = true;
+                                            }
+                                            ui.add_space(4.0 * zoom);
+                                        }
+                                        super::docx_preview::DocBlock::Table(rows) => {
+                                            let cols =
+                                                rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+                                            let col_w =
+                                                ((doc_width - 16.0) / cols as f32).max(40.0);
+                                            ui.add_space(6.0 * zoom);
+                                            egui::Grid::new(("docx_tbl", index, b_idx))
+                                                .spacing([0.0, 0.0])
+                                                .show(ui, |ui| {
+                                                    for (r_idx, r) in rows.iter().enumerate() {
+                                                        for c_idx in 0..cols {
+                                                            let cell = r
+                                                                .get(c_idx)
+                                                                .map(String::as_str)
+                                                                .unwrap_or("");
+                                                            egui::Frame::new()
+                                                                .fill(if r_idx == 0 {
+                                                                    table_header_bg
+                                                                } else {
+                                                                    paper_bg
+                                                                })
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.0,
+                                                                    paper_border,
+                                                                ))
+                                                                .inner_margin(
+                                                                    egui::Margin::symmetric(6, 4),
+                                                                )
+                                                                .show(ui, |ui| {
+                                                                    ui.set_min_width(col_w);
+                                                                    ui.set_max_width(col_w);
+                                                                    let mut rt = egui::RichText::new(
+                                                                        cell,
+                                                                    )
+                                                                    .size(12.0 * zoom)
+                                                                    .color(paper_ink);
+                                                                    if r_idx == 0 {
+                                                                        rt = rt.strong();
+                                                                    }
+                                                                    ui.add(
+                                                                        egui::Label::new(rt)
+                                                                            .wrap()
+                                                                            .selectable(true),
+                                                                    );
+                                                                });
+                                                        }
+                                                        ui.end_row();
+                                                    }
+                                                });
+                                            ui.add_space(8.0 * zoom);
+                                        }
+                                    }
                                 }
-                                ui.add_space(4.0 * zoom);
                             }
                         });
                 });
@@ -3306,7 +3417,7 @@ impl Shell {
         }
         for (pos, h, wrap_w, rot, text, color) in &space.texts {
             let px_h = *h * scale;
-            if px_h < 3.0 {
+            if px_h < 2.5 {
                 continue;
             }
             let px_h = px_h.clamp(3.0, 48.0);
@@ -3316,13 +3427,17 @@ impl Shell {
             }
             let c = map_color(*color);
             let font = egui::FontId::proportional(px_h);
-            let galley = if *wrap_w > 0.0 {
+            let (galley, draw_pos) = if *wrap_w > 0.0 {
                 let wrap_px = (*wrap_w * scale).max(16.0);
-                painter.layout(text.clone(), font, c, wrap_px)
+                (painter.layout(text.clone(), font, c, wrap_px), sp)
             } else {
-                painter.layout_no_wrap(text.clone(), font, c)
+                let g = painter.layout_no_wrap(text.clone(), font, c);
+                let gh = g.size().y;
+                let (s, cs) = (-*rot).sin_cos();
+                let anchor = egui::pos2(sp.x + gh * s, sp.y - gh * cs);
+                (g, anchor)
             };
-            painter.add(egui::epaint::TextShape::new(sp, galley, c).with_angle(-*rot));
+            painter.add(egui::epaint::TextShape::new(draw_pos, galley, c).with_angle(-*rot));
         }
 
         egui::Frame::new()
@@ -4539,14 +4654,32 @@ impl Shell {
     pub(super) fn html_code_mode(&self, index: usize) -> bool {
         self.html_code_mode.get(&index).copied().unwrap_or(false)
     }
-    pub(super) fn html_rendered_text(&self, index: usize) -> Option<String> {
+    pub(super) fn html_rendered_blocks(&self, index: usize) -> Option<Vec<(u8, String)>> {
+        // Returns (kind, text): 1..=4 = Heading, 0 = Paragraph, 5 = Bullet, 6 = Code, 7 = Rule
         let raw = self.text(index)?;
-        let mut out = String::with_capacity(raw.len());
+        let mut blocks: Vec<(u8, String)> = Vec::new();
+        let mut cur = String::new();
+        let mut cur_kind = 0_u8;
         let mut in_tag = false;
         let mut tag_buf = String::new();
         let mut skip_block = false;
+        let mut in_pre = false;
         let lower = raw.to_ascii_lowercase();
         let bytes = raw.as_bytes();
+        let flush = |blocks: &mut Vec<(u8, String)>, cur: &mut String, kind: u8| {
+            let decoded = cur
+                .replace("&nbsp;", " ")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'");
+            let trimmed = decoded.trim();
+            if !trimmed.is_empty() {
+                blocks.push((kind, trimmed.to_owned()));
+            }
+            cur.clear();
+        };
         let mut i = 0;
         while i < bytes.len() {
             if !in_tag && lower[i..].starts_with("<script") {
@@ -4576,24 +4709,51 @@ impl Shell {
                     let t = tag_buf.trim().to_ascii_lowercase();
                     let name = t.split_whitespace().next().unwrap_or("");
                     match name {
-                        "br" | "br/" | "hr" | "hr/" => out.push('\n'),
+                        "h1" => {
+                            flush(&mut blocks, &mut cur, cur_kind);
+                            cur_kind = 1;
+                        }
+                        "h2" => {
+                            flush(&mut blocks, &mut cur, cur_kind);
+                            cur_kind = 2;
+                        }
+                        "h3" => {
+                            flush(&mut blocks, &mut cur, cur_kind);
+                            cur_kind = 3;
+                        }
+                        "h4" | "h5" | "h6" => {
+                            flush(&mut blocks, &mut cur, cur_kind);
+                            cur_kind = 4;
+                        }
                         "li" => {
-                            if !out.ends_with('\n') {
-                                out.push('\n');
-                            }
-                            out.push_str("  - ");
+                            flush(&mut blocks, &mut cur, cur_kind);
+                            cur_kind = 5;
                         }
-                        "p" | "div" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-                        | "/p" | "/div" | "/tr" | "/li" | "/h1" | "/h2" | "/h3" | "/h4"
-                        | "/h5" | "/h6" => {
-                            if !out.ends_with('\n') {
-                                out.push('\n');
-                            }
+                        "pre" => {
+                            flush(&mut blocks, &mut cur, cur_kind);
+                            in_pre = true;
+                            cur_kind = 6;
                         }
-                        "td" | "th" => out.push('\t'),
+                        "/pre" => {
+                            flush(&mut blocks, &mut cur, cur_kind);
+                            in_pre = false;
+                            cur_kind = 0;
+                        }
+                        "hr" | "hr/" => {
+                            flush(&mut blocks, &mut cur, cur_kind);
+                            blocks.push((7, String::new()));
+                            cur_kind = 0;
+                        }
+                        "br" | "br/" => cur.push('\n'),
+                        "p" | "div" | "tr" | "/p" | "/div" | "/tr" | "/li" | "/h1" | "/h2"
+                        | "/h3" | "/h4" | "/h5" | "/h6" => {
+                            flush(&mut blocks, &mut cur, cur_kind);
+                            cur_kind = 0;
+                        }
+                        "td" | "th" => cur.push_str("  |  "),
                         _ => {
-                            if !out.ends_with(' ') && !out.ends_with('\n') {
-                                out.push(' ');
+                            if !cur.ends_with(' ') && !cur.ends_with('\n') && !cur.is_empty() {
+                                cur.push(' ');
                             }
                         }
                     }
@@ -4603,24 +4763,18 @@ impl Shell {
                     tag_buf.push(ch);
                 }
             } else if !skip_block {
-                if ch == '\r' || ch == '\n' {
-                    if !out.ends_with(' ') && !out.ends_with('\n') {
-                        out.push(' ');
+                if !in_pre && (ch == '\r' || ch == '\n') {
+                    if !cur.ends_with(' ') && !cur.is_empty() {
+                        cur.push(' ');
                     }
                 } else {
-                    out.push(ch);
+                    cur.push(ch);
                 }
             }
             i += ch.len_utf8();
         }
-        let cleaned = out
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'");
-        Some(cleaned.trim().to_owned())
+        flush(&mut blocks, &mut cur, cur_kind);
+        Some(blocks)
     }
     pub(super) fn capture_raster_region(
         &mut self,

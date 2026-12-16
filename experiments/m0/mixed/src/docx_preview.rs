@@ -18,8 +18,20 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_PARAGRAPHS: usize = 50_000;
 const MAX_TEXT_CHARS: usize = 1_000_000;
 
+pub(super) enum DocBlock {
+    Heading(u8, String),
+    Paragraph {
+        text: String,
+        bold: bool,
+        italic: bool,
+        bullet: bool,
+    },
+    Table(Vec<Vec<String>>),
+}
+
 pub(super) struct Document {
     pub paragraphs: Vec<String>,
+    pub blocks: Vec<DocBlock>,
     pub clipped: bool,
 }
 
@@ -86,8 +98,18 @@ fn extract_legacy_doc(bytes: &[u8]) -> Document {
     if paragraphs.is_empty() {
         paragraphs.push("Legacy binary .doc file: no readable text stream extracted; use Open to view in Word.".into());
     }
+    let blocks = paragraphs
+        .iter()
+        .map(|p| DocBlock::Paragraph {
+            text: p.clone(),
+            bold: false,
+            italic: false,
+            bullet: false,
+        })
+        .collect();
     Document {
         paragraphs,
+        blocks,
         clipped: false,
     }
 }
@@ -120,14 +142,21 @@ fn extract_document_xml(xml: &[u8]) -> PreviewResult<Document> {
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
     let mut paragraphs = Vec::new();
+    let mut blocks = Vec::new();
     let mut paragraph = String::new();
     let mut in_body = false;
     let mut in_paragraph = false;
     let mut in_text = false;
+    let mut in_table = false;
+    let mut table_rows: Vec<Vec<String>> = Vec::new();
     let mut in_table_row = false;
     let mut in_table_cell = false;
     let mut row_cells: Vec<String> = Vec::new();
     let mut cell_text = String::new();
+    let mut heading_level: Option<u8> = None;
+    let mut is_bold = false;
+    let mut is_italic = false;
+    let mut is_bullet = false;
     let mut clipped = false;
     let mut text_chars = 0;
 
@@ -136,7 +165,11 @@ fn extract_document_xml(xml: &[u8]) -> PreviewResult<Document> {
         match event {
             Event::Start(element) => match element.local_name().as_ref() {
                 b"body" => in_body = true,
-                b"tr" if in_body => {
+                b"tbl" if in_body => {
+                    in_table = true;
+                    table_rows.clear();
+                }
+                b"tr" if in_table => {
                     in_table_row = true;
                     row_cells.clear();
                 }
@@ -151,7 +184,14 @@ fn extract_document_xml(xml: &[u8]) -> PreviewResult<Document> {
                     }
                     paragraph.clear();
                     in_paragraph = true;
+                    heading_level = None;
+                    is_bold = false;
+                    is_italic = false;
+                    is_bullet = false;
                 }
+                b"numPr" if in_paragraph => is_bullet = true,
+                b"b" if in_paragraph => is_bold = true,
+                b"i" if in_paragraph => is_italic = true,
                 b"t" if in_paragraph => in_text = true,
                 b"tab" if in_paragraph => {
                     append_bounded(&mut paragraph, "\t", &mut text_chars, &mut clipped)
@@ -162,6 +202,24 @@ fn extract_document_xml(xml: &[u8]) -> PreviewResult<Document> {
                 _ => (),
             },
             Event::Empty(element) if in_paragraph => match element.local_name().as_ref() {
+                b"pStyle" => {
+                    for attr in element.attributes().flatten() {
+                        if attr.key.local_name().as_ref() == b"val" {
+                            if let Ok(v) = std::str::from_utf8(&attr.value) {
+                                let lv = v.to_ascii_lowercase();
+                                if lv.contains("title") {
+                                    heading_level = Some(1);
+                                } else if let Some(rest) = lv.strip_prefix("heading") {
+                                    if let Ok(n) = rest.trim().parse::<u8>() {
+                                        heading_level = Some(n.clamp(1, 4));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                b"b" => is_bold = true,
+                b"i" => is_italic = true,
                 b"tab" => append_bounded(&mut paragraph, "\t", &mut text_chars, &mut clipped),
                 b"br" | b"cr" => {
                     append_bounded(&mut paragraph, "\n", &mut text_chars, &mut clipped)
@@ -178,6 +236,18 @@ fn extract_document_xml(xml: &[u8]) -> PreviewResult<Document> {
                         }
                         cell_text.push_str(text.trim());
                     } else {
+                        if let Some(lvl) = heading_level {
+                            if !text.trim().is_empty() {
+                                blocks.push(DocBlock::Heading(lvl, text.clone()));
+                            }
+                        } else {
+                            blocks.push(DocBlock::Paragraph {
+                                text: text.clone(),
+                                bold: is_bold,
+                                italic: is_italic,
+                                bullet: is_bullet,
+                            });
+                        }
                         paragraphs.push(text);
                     }
                     in_paragraph = false;
@@ -193,9 +263,15 @@ fn extract_document_xml(xml: &[u8]) -> PreviewResult<Document> {
                         } else {
                             clipped = true;
                         }
-                        row_cells.clear();
+                        table_rows.push(std::mem::take(&mut row_cells));
                     }
                     in_table_row = false;
+                }
+                b"tbl" if in_table => {
+                    if !table_rows.is_empty() {
+                        blocks.push(DocBlock::Table(std::mem::take(&mut table_rows)));
+                    }
+                    in_table = false;
                 }
                 b"body" => break,
                 _ => (),
@@ -241,6 +317,7 @@ fn extract_document_xml(xml: &[u8]) -> PreviewResult<Document> {
     }
     Ok(Document {
         paragraphs,
+        blocks,
         clipped,
     })
 }

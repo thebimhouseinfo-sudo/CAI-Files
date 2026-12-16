@@ -319,10 +319,19 @@ impl Markup {
                             .desired_width(f32::INFINITY),
                     );
                 }
+                ui.add_space(6.0);
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| {
+                    if ui
+                        .button(
+                            egui::RichText::new("Delete markup")
+                                .color(Color32::from_rgb(225, 110, 110)),
+                        )
+                        .clicked()
+                    {
+                        delete_now = true;
+                    }
+                });
                 ui.add_space(4.0);
-                if ui.button("Delete markup").clicked() {
-                    delete_now = true;
-                }
                 ui.separator();
             }
         }

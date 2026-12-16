@@ -134,25 +134,39 @@ impl Mode {
         v.selection.bg_fill = p.selected;
         v.selection.stroke = Stroke::new(1.0, p.selected_text);
         v.disabled_alpha = 0.55;
-        for (w, fill, border, fg) in [
+        for (w, fill, weak_fill, border, fg) in [
             (
                 &mut v.widgets.noninteractive,
+                p.panel,
                 p.panel,
                 p.border,
                 p.primary,
             ),
             (
                 &mut v.widgets.inactive,
+                p.header,
                 Color32::TRANSPARENT,
-                Color32::TRANSPARENT,
+                p.border,
                 p.primary,
             ),
-            (&mut v.widgets.hovered, p.hover, p.border, p.primary),
-            (&mut v.widgets.active, p.selected, p.accent, p.selected_text),
-            (&mut v.widgets.open, p.selected, p.accent, p.selected_text),
+            (&mut v.widgets.hovered, p.hover, p.hover, p.border, p.primary),
+            (
+                &mut v.widgets.active,
+                p.selected,
+                p.selected,
+                p.accent,
+                p.selected_text,
+            ),
+            (
+                &mut v.widgets.open,
+                p.selected,
+                p.selected,
+                p.accent,
+                p.selected_text,
+            ),
         ] {
             w.bg_fill = fill;
-            w.weak_bg_fill = fill;
+            w.weak_bg_fill = weak_fill;
             w.bg_stroke = Stroke::new(1.0, border);
             w.fg_stroke = Stroke::new(1.0, fg);
             w.corner_radius = CornerRadius::same(2);

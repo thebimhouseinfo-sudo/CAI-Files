@@ -191,46 +191,163 @@ fn parse_point(entities: &BTreeMap<u32, (String, String)>, id: u32) -> Option<[f
     Some(coords)
 }
 
-fn resolve_placement_offset(
+fn parse_dir(entities: &BTreeMap<u32, (String, String)>, id: u32) -> Option<[f64; 3]> {
+    let (kind, args) = entities.get(&id)?;
+    if kind != "IFCDIRECTION" {
+        return None;
+    }
+    let inner = args.trim().trim_start_matches('(').trim_end_matches(')');
+    let mut coords = [0.0_f64; 3];
+    for (idx, part) in inner.split(',').take(3).enumerate() {
+        coords[idx] = part.trim().parse::<f64>().ok()?;
+    }
+    let len = (coords[0] * coords[0] + coords[1] * coords[1] + coords[2] * coords[2]).sqrt();
+    if len > 1e-9 {
+        Some([coords[0] / len, coords[1] / len, coords[2] / len])
+    } else {
+        None
+    }
+}
+
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn norm3(v: [f64; 3]) -> [f64; 3] {
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len > 1e-9 {
+        [v[0] / len, v[1] / len, v[2] / len]
+    } else {
+        [1.0, 0.0, 0.0]
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Xform3 {
+    x_axis: [f64; 3],
+    y_axis: [f64; 3],
+    z_axis: [f64; 3],
+    origin: [f64; 3],
+}
+
+impl Xform3 {
+    fn identity() -> Self {
+        Self {
+            x_axis: [1.0, 0.0, 0.0],
+            y_axis: [0.0, 1.0, 0.0],
+            z_axis: [0.0, 0.0, 1.0],
+            origin: [0.0, 0.0, 0.0],
+        }
+    }
+
+    fn apply(self, p: [f64; 3]) -> [f64; 3] {
+        [
+            self.origin[0] + self.x_axis[0] * p[0] + self.y_axis[0] * p[1] + self.z_axis[0] * p[2],
+            self.origin[1] + self.x_axis[1] * p[0] + self.y_axis[1] * p[1] + self.z_axis[1] * p[2],
+            self.origin[2] + self.x_axis[2] * p[0] + self.y_axis[2] * p[1] + self.z_axis[2] * p[2],
+        ]
+    }
+
+    fn apply_dir(self, d: [f64; 3]) -> [f64; 3] {
+        [
+            self.x_axis[0] * d[0] + self.y_axis[0] * d[1] + self.z_axis[0] * d[2],
+            self.x_axis[1] * d[0] + self.y_axis[1] * d[1] + self.z_axis[1] * d[2],
+            self.x_axis[2] * d[0] + self.y_axis[2] * d[1] + self.z_axis[2] * d[2],
+        ]
+    }
+
+    fn compose(self, child: Self) -> Self {
+        Self {
+            x_axis: self.apply_dir(child.x_axis),
+            y_axis: self.apply_dir(child.y_axis),
+            z_axis: self.apply_dir(child.z_axis),
+            origin: self.apply(child.origin),
+        }
+    }
+}
+
+fn resolve_placement_transform(
     entities: &BTreeMap<u32, (String, String)>,
     id: u32,
     depth: usize,
-) -> [f64; 3] {
+) -> Xform3 {
     if depth > 16 {
-        return [0.0; 3];
+        return Xform3::identity();
     }
     let Some((kind, args)) = entities.get(&id) else {
-        return [0.0; 3];
+        return Xform3::identity();
     };
     if kind != "IFCLOCALPLACEMENT" {
-        return [0.0; 3];
+        return Xform3::identity();
     }
     let parts = split_step_args(args);
     let parent = parts
         .first()
         .and_then(|s| parse_ref(s))
-        .map(|pid| resolve_placement_offset(entities, pid, depth + 1))
-        .unwrap_or([0.0; 3]);
+        .map(|pid| resolve_placement_transform(entities, pid, depth + 1))
+        .unwrap_or_else(Xform3::identity);
     let local = parts
         .get(1)
         .and_then(|s| parse_ref(s))
         .and_then(|aid| entities.get(&aid))
-        .and_then(|(k, a)| {
-            if k == "IFCAXIS2PLACEMENT3D" || k == "IFCAXIS2PLACEMENT2D" {
-                split_step_args(a)
-                    .first()
+        .map(|(k, a)| {
+            let ap = split_step_args(a);
+            let origin = ap
+                .first()
+                .and_then(|p| parse_ref(p))
+                .and_then(|pid| parse_point(entities, pid))
+                .unwrap_or([0.0; 3]);
+            if k == "IFCAXIS2PLACEMENT3D" {
+                let z = ap
+                    .get(1)
                     .and_then(|p| parse_ref(p))
-                    .and_then(|pid| parse_point(entities, pid))
+                    .and_then(|pid| parse_dir(entities, pid))
+                    .unwrap_or([0.0, 0.0, 1.0]);
+                let ref_dir = ap
+                    .get(2)
+                    .and_then(|p| parse_ref(p))
+                    .and_then(|pid| parse_dir(entities, pid))
+                    .unwrap_or([1.0, 0.0, 0.0]);
+                let d = dot3(ref_dir, z);
+                let x = norm3([
+                    ref_dir[0] - d * z[0],
+                    ref_dir[1] - d * z[1],
+                    ref_dir[2] - d * z[2],
+                ]);
+                let y = norm3(cross3(z, x));
+                Xform3 {
+                    x_axis: x,
+                    y_axis: y,
+                    z_axis: z,
+                    origin,
+                }
+            } else if k == "IFCAXIS2PLACEMENT2D" {
+                let x = ap
+                    .get(1)
+                    .and_then(|p| parse_ref(p))
+                    .and_then(|pid| parse_dir(entities, pid))
+                    .unwrap_or([1.0, 0.0, 0.0]);
+                let y = [-x[1], x[0], 0.0];
+                Xform3 {
+                    x_axis: x,
+                    y_axis: y,
+                    z_axis: [0.0, 0.0, 1.0],
+                    origin,
+                }
             } else {
-                None
+                Xform3::identity()
             }
         })
-        .unwrap_or([0.0; 3]);
-    [
-        parent[0] + local[0],
-        parent[1] + local[1],
-        parent[2] + local[2],
-    ]
+        .unwrap_or_else(Xform3::identity);
+    parent.compose(local)
 }
 
 fn parse_ifc_grid_lines(source: &[u8]) -> Vec<IfcGridLine> {
@@ -255,11 +372,11 @@ fn parse_ifc_grid_lines(source: &[u8]) -> Vec<IfcGridLine> {
             continue;
         }
         let parts = split_step_args(args);
-        let offset = parts
+        let xf = parts
             .get(5)
             .and_then(|s| parse_ref(s))
-            .map(|pid| resolve_placement_offset(&entities, pid, 0))
-            .unwrap_or([0.0; 3]);
+            .map(|pid| resolve_placement_transform(&entities, pid, 0))
+            .unwrap_or_else(Xform3::identity);
         for axes_idx in [7_usize, 8, 9] {
             let Some(axes_arg) = parts.get(axes_idx) else {
                 continue;
@@ -291,19 +408,19 @@ fn parse_ifc_grid_lines(source: &[u8]) -> Vec<IfcGridLine> {
                     }
                 }
                 if pts.len() >= 2 {
-                    let a = pts[0];
-                    let b = pts[pts.len() - 1];
+                    let a = xf.apply(pts[0]);
+                    let b = xf.apply(pts[pts.len() - 1]);
                     out.push(IfcGridLine {
                         tag,
                         start: [
-                            ((offset[0] + a[0]) * unit_scale) as f32,
-                            ((offset[1] + a[1]) * unit_scale) as f32,
-                            ((offset[2] + a[2]) * unit_scale) as f32,
+                            (a[0] * unit_scale) as f32,
+                            (a[1] * unit_scale) as f32,
+                            (a[2] * unit_scale) as f32,
                         ],
                         end: [
-                            ((offset[0] + b[0]) * unit_scale) as f32,
-                            ((offset[1] + b[1]) * unit_scale) as f32,
-                            ((offset[2] + b[2]) * unit_scale) as f32,
+                            (b[0] * unit_scale) as f32,
+                            (b[1] * unit_scale) as f32,
+                            (b[2] * unit_scale) as f32,
                         ],
                     });
                 }
