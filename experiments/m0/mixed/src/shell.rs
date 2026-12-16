@@ -3505,18 +3505,18 @@ impl Shell {
         }
         for (pos, h, wrap_w, rot, text, color) in &space.texts {
             let px_h = *h * scale;
-            if px_h < 2.5 {
+            if px_h < 1.5 {
                 continue;
             }
-            let px_h = px_h.clamp(3.0, 48.0);
+            let px_h = px_h.min(512.0);
             let sp = to_screen(*pos);
-            if !rect.expand(220.0).contains(sp) {
+            if !rect.expand(400.0).contains(sp) {
                 continue;
             }
             let c = map_color(*color);
             let font = egui::FontId::proportional(px_h);
             let (galley, draw_pos) = if *wrap_w > 0.0 {
-                let wrap_px = (*wrap_w * scale).max(16.0);
+                let wrap_px = (*wrap_w * scale).max(1.0);
                 (painter.layout(text.clone(), font, c, wrap_px), sp)
             } else {
                 let g = painter.layout_no_wrap(text.clone(), font, c);

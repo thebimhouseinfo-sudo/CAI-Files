@@ -746,7 +746,7 @@ fn collect_entity(
                 let rot = (xf.rot + t.rotation) as f32;
                 space.texts.push((
                     pos,
-                    (t.height * xf.sy.abs()).max(1.0) as f32,
+                    (t.height * xf.sy.abs()).max(1e-4) as f32,
                     0.0,
                     rot,
                     cleaned,
@@ -770,7 +770,7 @@ fn collect_entity(
                 let rot = (xf.rot + local_rot) as f32;
                 space.texts.push((
                     pos,
-                    (t.height * xf.sy.abs()).max(1.0) as f32,
+                    (t.height * xf.sy.abs()).max(1e-4) as f32,
                     wrap_w,
                     rot,
                     cleaned,
@@ -789,7 +789,7 @@ fn collect_entity(
                 let rot = (xf.rot + attr.rotation) as f32;
                 space.texts.push((
                     pos,
-                    (attr.height * xf.sy.abs()).max(1.0) as f32,
+                    (attr.height * xf.sy.abs()).max(1e-4) as f32,
                     0.0,
                     rot,
                     cleaned,
@@ -808,7 +808,7 @@ fn collect_entity(
                 let rot = (xf.rot + attdef.rotation) as f32;
                 space.texts.push((
                     pos,
-                    (attdef.height * xf.sy.abs()).max(1.0) as f32,
+                    (attdef.height * xf.sy.abs()).max(1e-4) as f32,
                     0.0,
                     rot,
                     cleaned,
@@ -923,7 +923,7 @@ fn collect_entity(
                     let rot = (xf.rot + attr.rotation) as f32;
                     space.texts.push((
                         pos,
-                        (attr.height * xf.sy.abs()).max(1.0) as f32,
+                        (attr.height * xf.sy.abs()).max(1e-4) as f32,
                         0.0,
                         rot,
                         cleaned,
