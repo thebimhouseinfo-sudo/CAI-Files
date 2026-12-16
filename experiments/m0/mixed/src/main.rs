@@ -690,8 +690,8 @@ fn pick_entity(
 
 fn ifc_view_pad_rect(viewport: egui::Rect, north_up: bool) -> egui::Rect {
     egui::Rect::from_min_size(
-        egui::pos2(viewport.right() - 108.0, viewport.top() + 10.0),
-        egui::vec2(98.0, if north_up { 122.0 } else { 98.0 }),
+        egui::pos2(viewport.right() - 104.0, viewport.top() + 8.0),
+        egui::vec2(96.0, if north_up { 118.0 } else { 96.0 }),
     )
 }
 
@@ -707,7 +707,7 @@ fn show_ifc_view_pad(
     egui::Area::new(egui::Id::new(("ifc-view-pad", index)))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::RIGHT_TOP)
-        .fixed_pos(egui::pos2(viewport.right() - 10.0, viewport.top() + 10.0))
+        .fixed_pos(egui::pos2(viewport.right() - 8.0, viewport.top() + 8.0))
         .show(context, |ui| {
             ui.spacing_mut().button_padding = egui::vec2(2.0, 2.0);
             if north_up {
