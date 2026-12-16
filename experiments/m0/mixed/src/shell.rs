@@ -387,7 +387,7 @@ pub(super) struct Shell {
     operation_notice: Option<String>,
     view_ribbon: bool,
     ribbon: bool,
-    full: bool,
+    pub(super) full: bool,
     properties: bool,
     demo: bool,
     raster_zoom: HashMap<usize, f32>,

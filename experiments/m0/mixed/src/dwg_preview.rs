@@ -153,7 +153,12 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                     let vp_frozen: HashSet<String> = vp
                         .frozen_layers
                         .iter()
-                        .map(|s| s.to_ascii_lowercase())
+                        .filter_map(|h| {
+                            doc.layers
+                                .iter()
+                                .find(|l| l.common.handle == *h)
+                                .map(|l| l.name.to_ascii_lowercase())
+                        })
                         .collect();
                     let (src_segs, src_texts) = if vp_frozen.is_empty() {
                         (&model_segments, &model_texts)
@@ -760,14 +765,7 @@ fn collect_entity(
                 let color = resolve_entity_color(doc, &t.common, parent_layer);
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
                 let wrap_w = (t.rectangle_width * xf.sx.abs()).max(0.0) as f32;
-                let local_rot = if t.rotation.abs() > 1e-6 {
-                    t.rotation
-                } else if t.direction.x.abs() > 1e-6 || t.direction.y.abs() > 1e-6 {
-                    t.direction.y.atan2(t.direction.x)
-                } else {
-                    0.0
-                };
-                let rot = (xf.rot + local_rot) as f32;
+                let rot = (xf.rot + t.rotation) as f32;
                 space.texts.push((
                     pos,
                     (t.height * xf.sy.abs()).max(1e-4) as f32,
