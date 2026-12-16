@@ -147,12 +147,21 @@ fn pan_delta(motion: egui::Vec2, height: f32, view_height: f32, frame: CameraFra
 }
 
 fn orbit_pose(pose: &mut CameraPose, delta: egui::Vec2) {
+    orbit_pose_around_pivot(pose, pose.target, delta);
+}
+
+fn orbit_pose_around_pivot(pose: &mut CameraPose, pivot: CameraVector, delta: egui::Vec2) {
     let horizontal = -delta.x * 0.009;
-    let outward = rotate_camera_vector(pose.frame.outward, pose.frame.up, horizontal);
-    let right = rotate_camera_vector(pose.frame.right, pose.frame.up, horizontal);
+    let initial_up = pose.frame.up;
+    let outward = rotate_camera_vector(pose.frame.outward, initial_up, horizontal);
+    let right = rotate_camera_vector(pose.frame.right, initial_up, horizontal);
     let vertical = -delta.y * 0.009;
     let outward = rotate_camera_vector(outward, right, vertical);
     let up = rotate_camera_vector(pose.frame.up, right, vertical);
+    let offset = std::array::from_fn(|axis| pose.target[axis] - pivot[axis]);
+    let offset = rotate_camera_vector(offset, initial_up, horizontal);
+    let offset = rotate_camera_vector(offset, right, vertical);
+    pose.target = vector_add(pivot, offset);
     pose.frame = camera_frame(outward, up, right);
 }
 
@@ -805,8 +814,6 @@ impl IfcView {
     }
 
     fn set_selection(&mut self, selection: std::collections::BTreeSet<u32>) {
-        self.pose.target =
-            selected_bounds_center(&self.bounds, &selection).unwrap_or(self.pose.center);
         if self.selected == selection {
             return;
         }
@@ -849,6 +856,23 @@ impl IfcView {
         let mut selection = self.selected.clone();
         selection.remove(&id);
         self.set_selection(selection);
+    }
+
+    fn hide_selected(&mut self) {
+        for id in &self.selected {
+            if let Some(parts) = self.parts.get(id) {
+                self.visible.set(parts, false);
+            }
+        }
+    }
+
+    fn isolate_selection(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        for (id, parts) in &self.parts {
+            self.visible.set(parts, self.selected.contains(id));
+        }
     }
 }
 
@@ -1224,10 +1248,9 @@ impl Probe {
                 && ui.input(|input| input.modifiers.shift)
                 && !over_pad
             {
-                if let Some(pivot) = selected_bounds_center(&view.bounds, &view.selected) {
-                    view.pose.target = pivot;
-                }
-                orbit_pose(&mut view.pose, response.drag_motion());
+                let pivot =
+                    selected_bounds_center(&view.bounds, &view.selected).unwrap_or(view.pose.target);
+                orbit_pose_around_pivot(&mut view.pose, pivot, response.drag_motion());
                 activated = true;
             }
 
@@ -1264,37 +1287,52 @@ impl Probe {
             {
                 if let (Some(start), Some(end)) = (view.box_start, response.interact_pointer_pos())
                 {
-                    let area = egui::Rect::from_two_pos(start, end);
-                    ui.painter().rect_filled(
-                        area,
-                        1.0,
-                        egui::Color32::from_rgba_unmultiplied(55, 145, 245, 36),
-                    );
-                    ui.painter().rect_stroke(
-                        area,
-                        1.0,
-                        egui::Stroke::new(1.0, egui::Color32::from_rgb(90, 175, 255)),
-                        egui::StrokeKind::Inside,
-                    );
+                    if (end - start).length() >= 4.0 {
+                        let area = egui::Rect::from_two_pos(start, end);
+                        let (fill, stroke) = if end.x >= start.x {
+                            (
+                                egui::Color32::from_rgba_unmultiplied(55, 145, 245, 36),
+                                egui::Color32::from_rgb(90, 175, 255),
+                            )
+                        } else {
+                            (
+                                egui::Color32::from_rgba_unmultiplied(64, 185, 115, 36),
+                                egui::Color32::from_rgb(95, 210, 140),
+                            )
+                        };
+                        ui.painter().rect_filled(area, 1.0, fill);
+                        ui.painter().rect_stroke(
+                            area,
+                            1.0,
+                            egui::Stroke::new(1.0, stroke),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                 }
             }
+            let mut primary_click = response.clicked_by(egui::PointerButton::Primary) && !over_pad;
             if response.drag_stopped_by(egui::PointerButton::Primary) {
                 if let Some(start) = view.box_start.take() {
                     if let Some(end) = response.interact_pointer_pos() {
-                        let camera = camera_for_pose(view.pose, viewport);
-                        let selection = box_selected_entities(
-                            view,
-                            &camera,
-                            rect,
-                            pixels_per_point,
-                            start,
-                            end,
-                        );
-                        view.set_selection(selection);
-                        activated = true;
+                        if (end - start).length() >= 4.0 {
+                            let camera = camera_for_pose(view.pose, viewport);
+                            let selection = box_selected_entities(
+                                view,
+                                &camera,
+                                rect,
+                                pixels_per_point,
+                                start,
+                                end,
+                            );
+                            view.set_selection(selection);
+                            activated = true;
+                        } else if !over_pad {
+                            primary_click = true;
+                        }
                     }
                 }
-            } else if response.clicked_by(egui::PointerButton::Primary) && !over_pad {
+            }
+            if primary_click {
                 if let Some(point) = response.interact_pointer_pos() {
                     let pixel = (
                         (point.x - rect.left()) * pixels_per_point,
@@ -1309,6 +1347,10 @@ impl Probe {
                     }
                     activated = true;
                 }
+            }
+            if response.hovered() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                view.set_selection(Default::default());
+                activated = true;
             }
             if response.clicked_by(egui::PointerButton::Secondary) && modifiers.ctrl && !over_pad {
                 if let Some(point) = response.interact_pointer_pos() {
@@ -1397,11 +1439,17 @@ impl Probe {
                         )
                         .clicked()
                     {
-                        for id in &view.selected {
-                            if let Some(parts) = view.parts.get(id) {
-                                view.visible.set(parts, false);
-                            }
-                        }
+                        view.hide_selected();
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            !view.selected.is_empty(),
+                            egui::Button::new("Isolate selected"),
+                        )
+                        .clicked()
+                    {
+                        view.isolate_selection();
                         ui.close();
                     }
                     if ui.button("Show all").clicked() {
@@ -2023,6 +2071,16 @@ mod camera_tests {
 
         orbit_pose(&mut pose, egui::vec2(0.0, 25.0));
         assert!(pose.frame.outward[2] > 0.0);
+    }
+
+    #[test]
+    fn orbit_around_selected_pivot_keeps_distance_to_pivot() {
+        let mut pose = CameraPose::new([0.0, 0.0, 0.0], 10.0);
+        let pivot = [3.0, 2.0, 1.0];
+        let before = vector_length(std::array::from_fn(|axis| pose.target[axis] - pivot[axis]));
+        orbit_pose_around_pivot(&mut pose, pivot, egui::vec2(30.0, 15.0));
+        let after = vector_length(std::array::from_fn(|axis| pose.target[axis] - pivot[axis]));
+        assert!((before - after).abs() < 1e-4);
     }
 
     #[test]

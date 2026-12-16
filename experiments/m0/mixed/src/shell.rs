@@ -24,6 +24,40 @@ fn frame(fill: Color32) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(7, 4))
 }
 
+fn panel_header(ui: &mut egui::Ui, title: &str, p: super::theme::Palette) -> bool {
+    let mut close_clicked = false;
+    let resp = egui::Frame::new()
+        .fill(p.header)
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_min_height(20.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).size(11.0).strong().color(p.primary));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(
+                        ui,
+                        Glyph::Close,
+                        "Hide panel",
+                        false,
+                        egui::vec2(17.0, 19.0),
+                        p.selected,
+                        p.tab_indicator,
+                    )
+                    .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                });
+            });
+        });
+    let rect = resp.response.rect;
+    ui.painter().line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        egui::Stroke::new(1.0, p.border),
+    );
+    close_clicked
+}
+
 #[derive(Clone, Copy)]
 enum Glyph {
     Explorer,
@@ -1871,13 +1905,15 @@ impl Shell {
                 let (toggle, header_response, _) = header
                     .show_header(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let add = ui.menu_button("+", |ui| self.new_actions(ui, &path));
-                            add_clicked |= add.response.clicked();
+                        ui.horizontal(|ui| {
                             let label = ui.label(name);
                             if cfg!(windows) {
                                 label.dnd_set_drag_payload(vec![path.clone()]);
                             }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let add = ui.menu_button("+", |ui| self.new_actions(ui, &path));
+                                add_clicked |= add.response.clicked();
+                            });
                         });
                     })
                     .body(|ui| {
@@ -3165,82 +3201,193 @@ impl Probe {
                 });
             });
         if self.shell.ribbon {
-            egui::Panel::top("ribbon").resizable(false).frame(frame(p.header)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if self.shell.full && ui.button("Exit full screen (F11)").clicked() {
-                        self.shell.full = false;
-                    }
-                    let label = if self.shell.tabs.is_empty() { "Document" } else { self.shell.kind(self.active) };
-                    if ui.selectable_label(!self.shell.view_ribbon, label).clicked() { self.shell.view_ribbon = false; }
-                    if ui.selectable_label(self.shell.view_ribbon, "View").clicked() { self.shell.view_ribbon = true; }
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if self.shell.view_ribbon {
-                        for (i, (glyph, label)) in [(Glyph::Single, "Single View"), (Glyph::Vertical, "Tile Vertical"), (Glyph::Horizontal, "Tile Horizontal")].into_iter().enumerate() {
-                            ui.vertical(|ui| {
-                                ui.set_min_width(84.0);
-                                if icon_button(ui, glyph, label, self.mode == i, egui::vec2(28.0, 21.0), p.selected, p.tab_indicator).clicked() { self.mode = i; }
-                                if ui.selectable_label(self.mode == i, label).clicked() { self.mode = i; }
-                            });
-                        }
-                        if self.raster_descriptor(self.active).is_some() {
-                            ui.separator();
-                            self.shell.zoom_controls(ui, self.active);
-                            if self.shell.pdf_page(self.active).is_some() {
-                                self.shell.pdf_navigation(ui, self.active);
-                            }
-                        }
-                    } else if self.shell.tabs.is_empty() {
-                        ui.weak("Select a document in Explorer");
-                    } else {
-                        match self.active {
-                            0 => {
-                                self.shell.zoom_controls(ui, self.active);
-                                ui.label("Page 1 / 1");
-                                self.shell.compare_controls(ui, self.active);
-                                if self.shell.comparison(self.active).is_none() {
-                                    let page = self.shell.markup_page(self.active);
-                                    self.shell.markup.controls(ui, page);
+            egui::Panel::top("ribbon")
+                .resizable(false)
+                .frame(egui::Frame::new().fill(p.ribbon))
+                .show(ui, |ui| {
+                    let tab_bar = egui::Frame::new()
+                        .fill(p.menu)
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if self.shell.full && ui.button("Exit full screen (F11)").clicked() {
+                                    self.shell.full = false;
                                 }
-                            }
-                            1 => { ui.label("Equipment sheet • Read only"); }
-                            2 => {
-                                if ui.button("Fit").clicked() { self.fixture_camera.reset(); }
-                                if ui.button("Show All").clicked() { self.visible = [true; 2]; }
-                                ui.weak("Shift+left: orbit   |   Right drag: pan   |   Wheel: zoom");
-                            }
-                            _ if self.shell.ifc(self.active).is_some() => {
-                                if let Some(view) = self.shell.ifc_mut(self.active) {
-                                    if ui.button("Fit").clicked() { view.pose.reset(); }
-                                    if ui.add_enabled(!view.selected.is_empty(), egui::Button::new("Hide Selected")).clicked() {
-                                        for id in &view.selected {
-                                            if let Some(parts) = view.parts.get(id) { view.visible.set(parts, false); }
+                                let label = if self.shell.tabs.is_empty() {
+                                    "Document"
+                                } else {
+                                    self.shell.kind(self.active)
+                                };
+                                let doc_tab = ui.selectable_label(!self.shell.view_ribbon, label);
+                                if doc_tab.clicked() {
+                                    self.shell.view_ribbon = false;
+                                }
+                                let view_tab = ui.selectable_label(self.shell.view_ribbon, "View");
+                                if view_tab.clicked() {
+                                    self.shell.view_ribbon = true;
+                                }
+                                let active_rect = if self.shell.view_ribbon {
+                                    view_tab.rect
+                                } else {
+                                    doc_tab.rect
+                                };
+                                ui.painter().line_segment(
+                                    [active_rect.left_bottom(), active_rect.right_bottom()],
+                                    egui::Stroke::new(2.0, p.tab_indicator),
+                                );
+                            });
+                        });
+                    let tb_rect = tab_bar.response.rect;
+                    ui.painter().line_segment(
+                        [tb_rect.left_bottom(), tb_rect.right_bottom()],
+                        egui::Stroke::new(1.0, p.border),
+                    );
+                    let body = egui::Frame::new()
+                        .fill(p.ribbon)
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_min_height(44.0);
+                            ui.horizontal_centered(|ui| {
+                                if self.shell.view_ribbon {
+                                    for (i, (glyph, label)) in [
+                                        (Glyph::Single, "Single View"),
+                                        (Glyph::Vertical, "Tile Vertical"),
+                                        (Glyph::Horizontal, "Tile Horizontal"),
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    {
+                                        ui.vertical(|ui| {
+                                            ui.set_min_width(84.0);
+                                            if icon_button(
+                                                ui,
+                                                glyph,
+                                                label,
+                                                self.mode == i,
+                                                egui::vec2(28.0, 21.0),
+                                                p.selected,
+                                                p.tab_indicator,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.mode = i;
+                                            }
+                                            if ui.selectable_label(self.mode == i, label).clicked()
+                                            {
+                                                self.mode = i;
+                                            }
+                                        });
+                                    }
+                                    if self.raster_descriptor(self.active).is_some() {
+                                        ui.separator();
+                                        self.shell.zoom_controls(ui, self.active);
+                                        if self.shell.pdf_page(self.active).is_some() {
+                                            self.shell.pdf_navigation(ui, self.active);
                                         }
                                     }
-                                    if ui.button("Show All").clicked() { view.visible.show_all(); }
+                                } else if self.shell.tabs.is_empty() {
+                                    ui.weak("Select a document in Explorer to view tools");
+                                } else {
+                                    match self.active {
+                                        0 => {
+                                            self.shell.zoom_controls(ui, self.active);
+                                            ui.separator();
+                                            ui.label("Page 1 / 1");
+                                            self.shell.compare_controls(ui, self.active);
+                                            if self.shell.comparison(self.active).is_none() {
+                                                ui.separator();
+                                                let page = self.shell.markup_page(self.active);
+                                                self.shell.markup.controls(ui, page);
+                                            }
+                                        }
+                                        1 => {
+                                            ui.label("Equipment sheet • Read only");
+                                        }
+                                        2 => {
+                                            if ui.button("Fit").clicked() {
+                                                self.fixture_camera.reset();
+                                            }
+                                            if ui.button("Show All").clicked() {
+                                                self.visible = [true; 2];
+                                            }
+                                            ui.separator();
+                                            ui.weak(
+                                                "Shift+left: orbit   |   Right drag: pan   |   Wheel: zoom",
+                                            );
+                                        }
+                                        _ if self.shell.ifc(self.active).is_some() => {
+                                            if let Some(view) = self.shell.ifc_mut(self.active) {
+                                                if ui.button("Fit").clicked() {
+                                                    view.pose.reset();
+                                                }
+                                                ui.separator();
+                                                if ui
+                                                    .add_enabled(
+                                                        !view.selected.is_empty(),
+                                                        egui::Button::new("Hide Selected"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    view.hide_selected();
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        !view.selected.is_empty(),
+                                                        egui::Button::new("Isolate Selected"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    view.isolate_selection();
+                                                }
+                                                if ui.button("Show All").clicked() {
+                                                    view.visible.show_all();
+                                                }
+                                            }
+                                            ui.separator();
+                                            ui.weak(
+                                                "Shift+left drag: orbit   |   Middle drag: pan   |   Wheel: zoom   |   Drag: select",
+                                            );
+                                        }
+                                        _ if self.shell.has_workbook(self.active) => {
+                                            ui.label("Workbook values • Read only");
+                                        }
+                                        _ if self.shell.has_docx(self.active) => {
+                                            ui.label("DOCX text preview • Read only");
+                                        }
+                                        _ if self.shell.raster(self.active).is_some() => {
+                                            self.shell.zoom_controls(ui, self.active);
+                                            ui.separator();
+                                            if self.shell.kind(self.active) == "PDF" {
+                                                self.shell.pdf_navigation(ui, self.active);
+                                            } else {
+                                                ui.label("Image preview • Read only");
+                                            }
+                                            self.shell.compare_controls(ui, self.active);
+                                            if self.shell.comparison(self.active).is_none() {
+                                                ui.separator();
+                                                let page = self.shell.markup_page(self.active);
+                                                self.shell.markup.controls(ui, page);
+                                            }
+                                        }
+                                        _ if self.shell.has_workbook(self.active) => {
+                                            ui.label("Workbook • Read only");
+                                        }
+                                        _ if self.shell.has_docx(self.active) => {
+                                            ui.label("DOCX text-only • Read only");
+                                        }
+                                        _ => {
+                                            ui.label("UTF-8 text • Read only");
+                                        }
+                                    }
                                 }
-                                ui.weak("Shift+left drag: orbit   |   Middle drag: pan   |   Wheel: zoom   |   Drag: select");
-                            }
-                            _ if self.shell.has_workbook(self.active) => { ui.label("Workbook values • Read only"); }
-                            _ if self.shell.has_docx(self.active) => { ui.label("DOCX text preview • Read only"); }
-                            _ if self.shell.raster(self.active).is_some() => {
-                                self.shell.zoom_controls(ui, self.active);
-                                if self.shell.kind(self.active) == "PDF" { self.shell.pdf_navigation(ui, self.active); }
-                                else { ui.label("Image preview • Read only"); }
-                                self.shell.compare_controls(ui, self.active);
-                                if self.shell.comparison(self.active).is_none() {
-                                    let page = self.shell.markup_page(self.active);
-                                    self.shell.markup.controls(ui, page);
-                                }
-                            }
-                            _ if self.shell.has_workbook(self.active) => { ui.label("Workbook • Read only"); }
-                            _ if self.shell.has_docx(self.active) => { ui.label("DOCX text-only • Read only"); }
-                            _ => { ui.label("UTF-8 text • Read only"); }
-                        }
-                    }
+                            });
+                        });
+                    let rb_rect = body.response.rect;
+                    ui.painter().line_segment(
+                        [rb_rect.left_bottom(), rb_rect.right_bottom()],
+                        egui::Stroke::new(1.0, p.border),
+                    );
                 });
-            });
         }
         egui::Panel::bottom("status")
             .resizable(false)
@@ -3332,32 +3479,20 @@ impl Probe {
             egui::Panel::left("explorer")
                 .default_size(246.0)
                 .size_range(150.0..=380.0)
-                .frame(frame(p.panel))
+                .frame(egui::Frame::new().fill(p.panel))
                 .show(ui, |ui| {
                     self.shell.poll_search(ui.ctx());
-                    ui.horizontal(|ui| {
-                        ui.strong(if self.shell.favorites {
-                            "FAVORITES"
-                        } else {
-                            "PROJECT EXPLORER"
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icon_button(
-                                ui,
-                                Glyph::Close,
-                                "Hide panel",
-                                false,
-                                egui::vec2(17.0, 19.0),
-                                p.selected,
-                                p.tab_indicator,
-                            )
-                            .clicked()
-                            {
-                                self.shell.nav = false;
-                            }
-                        });
-                    });
-                    ui.separator();
+                    let title = if self.shell.favorites {
+                        "FAVORITES"
+                    } else {
+                        "PROJECT EXPLORER"
+                    };
+                    if panel_header(ui, title, p) {
+                        self.shell.nav = false;
+                    }
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(7, 6))
+                        .show(ui, |ui| {
                     if self.shell.favorites {
                         if let Some(err) = &self.shell.folder_error {
                             ui.label(err);
@@ -3573,16 +3708,17 @@ impl Probe {
                         if ui.small_button("Collapse All").clicked() {
                             self.shell.tree_epoch = self.shell.tree_epoch.wrapping_add(1);
                         }
-                        let pinned = self
-                            .shell
-                            .pin
-                            .as_ref()
-                            .map(|pin| pin.root.display().to_string());
+                        let pinned = self.shell.pin.as_ref().map(|pin| pin.root.clone());
                         if let Some(root) = pinned {
-                            ui.weak(format!("Pinned: {root}"));
                             if ui.small_button("Unpin").clicked() {
                                 self.shell.unpin_folder();
                             }
+                            let name = root
+                                .file_name()
+                                .map(|v| v.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| root.display().to_string());
+                            ui.weak(format!("Pinned: {name}"))
+                                .on_hover_text(root.display().to_string());
                         } else if !self.shell.at_home {
                             let target = self
                                 .shell
@@ -3606,8 +3742,9 @@ impl Probe {
                             self.shell.discard_raster();
                         }
                     }
-                    ui.weak("Preview: PDF, raster images, XLSX, DOCX, IFC and TXT/MD");
+                    ui.separator();
                     egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         let mut visible = Vec::new();
                         let mut focused = None;
                         if self.shell.at_home {
@@ -3652,40 +3789,32 @@ impl Probe {
                             self.shell.selection_keys(ui, &visible, focused.as_deref());
                         }
                     });
+                    });
                 });
         }
         if self.shell.inspector {
             egui::Panel::right("inspector")
                 .default_size(260.0)
                 .size_range(150.0..=380.0)
-                .frame(frame(p.panel))
+                .frame(egui::Frame::new().fill(p.panel))
                 .show(ui, |ui| {
                     let is_model = !self.shell.tabs.is_empty()
                         && (self.active == 2 || self.shell.ifc(self.active).is_some());
                     let object_tree = is_model && !self.shell.properties;
-                    ui.horizontal(|ui| {
-                        ui.strong(if object_tree {
+                    if panel_header(
+                        ui,
+                        if object_tree {
                             "OBJECT TREE"
                         } else {
                             "PROPERTIES"
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icon_button(
-                                ui,
-                                Glyph::Close,
-                                "Hide panel",
-                                false,
-                                egui::vec2(17.0, 19.0),
-                                p.selected,
-                                p.tab_indicator,
-                            )
-                            .clicked()
-                            {
-                                self.shell.inspector = false;
-                            }
-                        });
-                    });
-                    ui.separator();
+                        },
+                        p,
+                    ) {
+                        self.shell.inspector = false;
+                    }
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
                     if self.shell.tabs.is_empty() {
                         ui.weak("No document selected");
                         return;
@@ -3719,11 +3848,16 @@ impl Probe {
                                     )
                                     .clicked()
                                 {
-                                    for id in &view.selected {
-                                        if let Some(parts) = view.parts.get(id) {
-                                            view.visible.set(parts, false);
-                                        }
-                                    }
+                                    view.hide_selected();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !view.selected.is_empty(),
+                                        egui::Button::new("Isolate"),
+                                    )
+                                    .clicked()
+                                {
+                                    view.isolate_selection();
                                 }
                                 if !view.selected.is_empty() {
                                     ui.weak(format!("{} selected", view.selected.len()));
@@ -3741,69 +3875,116 @@ impl Probe {
                                     categories.entry(class).or_default().push(id);
                                 }
                                 for (class, ids) in categories {
-                                    egui::CollapsingHeader::new(format!("{class} ({})", ids.len()))
-                                        .default_open(true)
-                                        .show(ui, |ui| {
-                                            for id in ids {
-                                                let Some(parts) = view.parts.get(&id).cloned()
-                                                else {
-                                                    continue;
-                                                };
-                                                let mut shown = view.visible.shown(&parts);
-                                                ui.horizontal(|ui| {
-                                                    if ui.checkbox(&mut shown, "").changed() {
-                                                        view.visible.set(&parts, shown);
-                                                    }
-                                                    let name = view
-                                                        .entities
-                                                        .get(&id)
-                                                        .and_then(|entity| entity.name.as_deref())
-                                                        .unwrap_or("");
-                                                    let label = if name.is_empty() {
-                                                        format!("#{id}")
-                                                    } else {
-                                                        format!("#{id}  {name}")
+                                    let category_parts: Vec<usize> = ids
+                                        .iter()
+                                        .filter_map(|id| view.parts.get(id))
+                                        .flatten()
+                                        .copied()
+                                        .collect();
+                                    let mut category_shown = view.visible.any_shown(&category_parts);
+                                    ui.horizontal_top(|ui| {
+                                        if ui.checkbox(&mut category_shown, "").changed() {
+                                            view.visible.set(&category_parts, category_shown);
+                                        }
+                                        ui.vertical(|ui| {
+                                            let header_resp = egui::CollapsingHeader::new(format!(
+                                                "{class} ({})",
+                                                ids.len()
+                                            ))
+                                            .default_open(true)
+                                            .show(ui, |ui| {
+                                                for id in &ids {
+                                                    let Some(parts) = view.parts.get(id).cloned()
+                                                    else {
+                                                        continue;
                                                     };
-                                                    let row = ui.selectable_label(
-                                                        view.selected.contains(&id),
-                                                        label,
-                                                    );
-                                                    if row.clicked() {
-                                                        view.select(
-                                                            id,
-                                                            ui.input(|input| input.modifiers.ctrl),
+                                                    let mut shown = view.visible.shown(&parts);
+                                                    ui.horizontal(|ui| {
+                                                        if ui.checkbox(&mut shown, "").changed() {
+                                                            view.visible.set(&parts, shown);
+                                                        }
+                                                        let name = view
+                                                            .entities
+                                                            .get(id)
+                                                            .and_then(|entity| entity.name.as_deref())
+                                                            .unwrap_or("");
+                                                        let label = if name.is_empty() {
+                                                            format!("#{id}")
+                                                        } else {
+                                                            format!("#{id}  {name}")
+                                                        };
+                                                        let row = ui.selectable_label(
+                                                            view.selected.contains(id),
+                                                            label,
                                                         );
-                                                    }
-                                                    if row
-                                                        .clicked_by(egui::PointerButton::Secondary)
-                                                        && ui.input(|input| input.modifiers.ctrl)
-                                                    {
-                                                        view.remove_selection(id);
-                                                    }
-                                                    let row = if let Some(global) =
-                                                        view.globals.get(&id)
-                                                    {
-                                                        row.on_hover_text(format!(
-                                                            "GlobalId: {global}"
-                                                        ))
-                                                    } else {
-                                                        row
-                                                    };
-                                                    if !ui.input(|input| input.modifiers.ctrl) {
-                                                        row.context_menu(|ui| {
-                                                            if ui.button("Select").clicked() {
-                                                                view.select(id, false);
-                                                                ui.close();
-                                                            }
-                                                            if ui.button("Hide").clicked() {
-                                                                view.visible.set(&parts, false);
-                                                                ui.close();
-                                                            }
-                                                        });
-                                                    }
-                                                });
-                                            }
+                                                        if row.clicked() {
+                                                            view.select(
+                                                                *id,
+                                                                ui.input(|input| input.modifiers.ctrl),
+                                                            );
+                                                        }
+                                                        if row
+                                                            .clicked_by(egui::PointerButton::Secondary)
+                                                            && ui.input(|input| input.modifiers.ctrl)
+                                                        {
+                                                            view.remove_selection(*id);
+                                                        }
+                                                        let row = if let Some(global) =
+                                                            view.globals.get(id)
+                                                        {
+                                                            row.on_hover_text(format!(
+                                                                "GlobalId: {global}"
+                                                            ))
+                                                        } else {
+                                                            row
+                                                        };
+                                                        if !ui.input(|input| input.modifiers.ctrl) {
+                                                            row.context_menu(|ui| {
+                                                                if ui.button("Select").clicked() {
+                                                                    view.select(*id, false);
+                                                                    ui.close();
+                                                                }
+                                                                if ui.button("Isolate").clicked() {
+                                                                    view.select(*id, false);
+                                                                    view.isolate_selection();
+                                                                    ui.close();
+                                                                }
+                                                                let toggle = if shown {
+                                                                    "Hide"
+                                                                } else {
+                                                                    "Show"
+                                                                };
+                                                                if ui.button(toggle).clicked() {
+                                                                    view.visible.set(&parts, !shown);
+                                                                    ui.close();
+                                                                }
+                                                            });
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                            header_resp.header_response.context_menu(|ui| {
+                                                let toggle = if category_shown {
+                                                    "Hide Category"
+                                                } else {
+                                                    "Show Category"
+                                                };
+                                                if ui.button(toggle).clicked() {
+                                                    view.visible.set(&category_parts, !category_shown);
+                                                    ui.close();
+                                                }
+                                                if ui.button("Select Category").clicked() {
+                                                    view.set_selection(ids.iter().copied().collect());
+                                                    ui.close();
+                                                }
+                                                if ui.button("Isolate Category").clicked() {
+                                                    view.set_selection(ids.iter().copied().collect());
+                                                    view.isolate_selection();
+                                                    ui.close();
+                                                }
+                                            });
                                         });
+                                    });
                                 }
                             });
                         } else {
@@ -3909,6 +4090,7 @@ impl Probe {
                         }
                         ui.label("Access   Read only");
                     }
+                    });
                 });
         }
         self.workspace(ui, !self.shell.full);
