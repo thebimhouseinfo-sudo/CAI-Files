@@ -156,7 +156,7 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                         .filter_map(|h| {
                             doc.layers
                                 .iter()
-                                .find(|l| l.common.handle == *h)
+                                .find(|l| l.handle == *h)
                                 .map(|l| l.name.to_ascii_lowercase())
                         })
                         .collect();
