@@ -1118,6 +1118,9 @@ fn show_raster(
         pan += response.drag_motion();
         activate = true;
     }
+    let max_pan = ((extent * scale - available) * 0.5).max(egui::Vec2::ZERO);
+    pan.x = pan.x.clamp(-max_pan.x, max_pan.x);
+    pan.y = pan.y.clamp(-max_pan.y, max_pan.y);
     let image_rect = egui::Rect::from_min_size(
         viewport.center() - extent * (scale * 0.5) + pan,
         extent * scale,
