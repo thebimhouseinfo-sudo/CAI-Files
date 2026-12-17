@@ -75,6 +75,9 @@ enum Glyph {
     Explorer,
     Favorites,
     Inspector,
+    Single,
+    Vertical,
+    Horizontal,
     Home,
     Close,
     Drive,
@@ -323,6 +326,12 @@ fn icon_button(
                 match glyph {
                     Glyph::Inspector => {
                         line(at(2.0, -5.5), at(2.0, 5.5));
+                    }
+                    Glyph::Vertical => {
+                        line(at(0.0, -5.5), at(0.0, 5.5));
+                    }
+                    Glyph::Horizontal => {
+                        line(at(-7.0, 0.0), at(7.0, 0.0));
                     }
                     Glyph::Home => {
                         line(at(-7.0, -1.0), at(0.0, -7.0));
@@ -5654,6 +5663,31 @@ impl Probe {
                                         }
                                     }
                                 }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        for (i, glyph, label) in [
+                                            (2, Glyph::Horizontal, "Tile Horizontal"),
+                                            (1, Glyph::Vertical, "Tile Vertical"),
+                                            (0, Glyph::Single, "Single View"),
+                                        ] {
+                                            if icon_button(
+                                                ui,
+                                                glyph,
+                                                label,
+                                                self.mode == i,
+                                                egui::vec2(24.0, 22.0),
+                                                p.selected,
+                                                p.tab_indicator,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.mode = i;
+                                            }
+                                        }
+                                        ui.separator();
+                                    },
+                                );
                             });
                         });
                     let rb_rect = body.response.rect;
