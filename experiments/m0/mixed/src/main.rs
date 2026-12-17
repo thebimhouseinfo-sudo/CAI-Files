@@ -1908,9 +1908,15 @@ impl Probe {
     }
 
     fn pane(&mut self, ui: &mut egui::Ui, index: usize, size: egui::Vec2) {
-        let title = self.shell.title(index);
         ui.push_id(index, |ui| {
             let area = egui::Rect::from_min_size(ui.next_widget_position(), size);
+            if self.mode != 0
+                && ui.input(|i| i.pointer.any_pressed())
+                && ui.rect_contains_pointer(area)
+                && self.active != index
+            {
+                self.shell.activate(&mut self.active, index);
+            }
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(area)
@@ -1918,15 +1924,6 @@ impl Probe {
                 |ui| {
                     ui.set_clip_rect(ui.clip_rect().intersect(area));
                     ui.set_min_size(size);
-                    if self.mode != 0 {
-                        if ui
-                            .selectable_label(self.active == index, title.as_str())
-                            .clicked()
-                        {
-                            self.shell.activate(&mut self.active, index);
-                        }
-                        ui.separator();
-                    }
                     match index {
                         0 => self.raster_pane(ui, index),
                         1 => {

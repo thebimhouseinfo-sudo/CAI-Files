@@ -6645,8 +6645,12 @@ impl Probe {
                                     .inner_margin(egui::Margin::symmetric(8, 5))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            if ui.selectable_label(active, title.as_str()).clicked()
-                                            {
+                                            let tab_text = if active {
+                                                RichText::new(title.as_str()).strong()
+                                            } else {
+                                                RichText::new(title.as_str()).color(p.secondary)
+                                            };
+                                            if ui.selectable_label(active, tab_text).clicked() {
                                                 self.shell.activate(&mut self.active, id);
                                                 self.shell.properties = false;
                                             }
@@ -6696,26 +6700,42 @@ impl Probe {
                 }
                 let available = ui.available_size().max(egui::vec2(1.0, 1.0));
                 let n = tabs.len() as f32;
-                let gap = ui.spacing().item_spacing;
+                let sep = 2.0;
                 match self.mode {
                     0 => self.pane(ui, self.active, available),
                     1 => {
                         ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                             let size = egui::vec2(
-                                ((available.x - (n - 1.0) * gap.x) / n).max(1.0),
+                                ((available.x - (n - 1.0) * sep) / n).max(1.0),
                                 available.y,
                             );
-                            for i in tabs {
+                            for (pos, i) in tabs.into_iter().enumerate() {
+                                if pos > 0 {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(sep, available.y),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(rect, 0.0, p.border);
+                                }
                                 self.pane(ui, i, size);
                             }
                         });
                     }
                     _ => {
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                         let size = egui::vec2(
                             available.x,
-                            ((available.y - (n - 1.0) * gap.y) / n).max(1.0),
+                            ((available.y - (n - 1.0) * sep) / n).max(1.0),
                         );
-                        for i in tabs {
+                        for (pos, i) in tabs.into_iter().enumerate() {
+                            if pos > 0 {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(available.x, sep),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(rect, 0.0, p.border);
+                            }
                             self.pane(ui, i, size);
                         }
                     }
