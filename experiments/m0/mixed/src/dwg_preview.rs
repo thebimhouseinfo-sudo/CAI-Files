@@ -1140,11 +1140,12 @@ fn collect_entity(
             if !cleaned.is_empty() {
                 let color = resolve_entity_color(idx, &t.common, parent_layer, parent_color);
                 use acadrust::entities::{TextHorizontalAlignment as H, TextVerticalAlignment as V};
-                let use_align = (t.horizontal_alignment != H::Left
-                    || t.vertical_alignment != V::Baseline)
-                    && (t.alignment_point.x.abs() > 1e-6 || t.alignment_point.y.abs() > 1e-6);
-                let pt = if use_align {
+                let pt = if t.horizontal_alignment != H::Left
+                    || t.vertical_alignment != V::Baseline
+                {
                     t.alignment_point
+                        .filter(|ap| ap.x.abs() > 1e-6 || ap.y.abs() > 1e-6)
+                        .unwrap_or(t.insertion_point)
                 } else {
                     t.insertion_point
                 };

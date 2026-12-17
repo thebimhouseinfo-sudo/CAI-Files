@@ -1607,8 +1607,8 @@ impl Probe {
             }
             if !view.grid_lines.is_empty() {
                 let painter = ui.painter().with_clip_rect(rect);
-                let cam_pos = *cull_camera.position();
-                let cam_dir = (*cull_camera.target() - cam_pos).normalize();
+                let cam_pos = cull_camera.position();
+                let cam_dir = (cull_camera.target() - cam_pos).normalize();
                 let near_z = 0.2_f32;
                 let project = |p: td::Vec3| -> Option<egui::Pos2> {
                     let px = cull_camera.pixel_at_position(p);
