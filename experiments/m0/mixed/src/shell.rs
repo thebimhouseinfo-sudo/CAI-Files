@@ -2048,11 +2048,17 @@ impl Shell {
         active: bool,
     ) -> (egui::Response, bool, bool) {
         let modifiers = ui.input(|x| x.modifiers);
+        let fallback_color = self.theme.palette().secondary;
         let row = ui
-            .add(
-                egui::Button::selectable(active || self.selected_files.contains(path), name)
-                    .sense(egui::Sense::click_and_drag()),
-            )
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                draw_file_type_icon(ui, path, fallback_color);
+                ui.add(
+                    egui::Button::selectable(active || self.selected_files.contains(path), name)
+                        .sense(egui::Sense::click_and_drag()),
+                )
+            })
+            .inner
             .on_hover_text(path.display().to_string());
         if cfg!(windows) {
             let sources = if self.selected_files.contains(path) {
@@ -6657,6 +6663,180 @@ impl Probe {
 fn format_mmss(secs: f32) -> String {
     let total = secs.max(0.0).round() as u64;
     format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+#[derive(Clone, Copy)]
+enum FileCategory {
+    Pdf,
+    Excel,
+    Document,
+    Drawing,
+    Ifc,
+    Model3d,
+    Image,
+    Audio,
+    Video,
+    Code,
+    Archive,
+    Other,
+}
+
+fn classify_file(path: &Path) -> FileCategory {
+    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+        return FileCategory::Other;
+    };
+    match ext.to_ascii_lowercase().as_str() {
+        "pdf" => FileCategory::Pdf,
+        "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "csv" => FileCategory::Excel,
+        "doc" | "docx" | "rtf" | "odt" | "txt" | "md" => FileCategory::Document,
+        "dwg" | "dxf" => FileCategory::Drawing,
+        "ifc" => FileCategory::Ifc,
+        "glb" | "gltf" | "obj" | "fbx" | "stl" | "step" | "stp" | "3ds" | "rvt" | "nwd"
+        | "nwc" => FileCategory::Model3d,
+        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tif" | "tiff" | "webp" | "ico" | "tga"
+        | "svg" => FileCategory::Image,
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "wma" => FileCategory::Audio,
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "m4v" => FileCategory::Video,
+        "html" | "htm" | "css" | "js" | "ts" | "jsx" | "tsx" | "rs" | "py" | "json" | "toml"
+        | "yaml" | "yml" | "xml" | "c" | "cpp" | "h" | "hpp" | "cs" | "java" | "go" | "sh"
+        | "ps1" | "sql" => FileCategory::Code,
+        "zip" | "rar" | "7z" | "tar" | "gz" => FileCategory::Archive,
+        _ => FileCategory::Other,
+    }
+}
+
+fn draw_file_type_icon(ui: &mut egui::Ui, path: &Path, neutral: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+    let at = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
+    let cat = classify_file(path);
+    match cat {
+        FileCategory::Pdf => {
+            let col = Color32::from_rgb(220, 82, 82);
+            let box_r = egui::Rect::from_center_size(c, egui::vec2(11.0, 13.0));
+            p.rect_stroke(box_r, 1.5, egui::Stroke::new(1.2, col), egui::StrokeKind::Inside);
+            p.rect_filled(
+                egui::Rect::from_min_size(egui::pos2(box_r.left() + 1.5, c.y - 1.5), egui::vec2(8.0, 4.0)),
+                0.5,
+                col,
+            );
+        }
+        FileCategory::Excel => {
+            let col = Color32::from_rgb(65, 168, 102);
+            let box_r = egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0));
+            let s = egui::Stroke::new(1.1, col);
+            p.rect_stroke(box_r, 1.0, s, egui::StrokeKind::Inside);
+            p.line_segment([egui::pos2(box_r.left(), c.y - 1.5), egui::pos2(box_r.right(), c.y - 1.5)], s);
+            p.line_segment([egui::pos2(box_r.left(), c.y + 2.5), egui::pos2(box_r.right(), c.y + 2.5)], s);
+            p.line_segment([egui::pos2(c.x - 1.0, box_r.top()), egui::pos2(c.x - 1.0, box_r.bottom())], s);
+        }
+        FileCategory::Document => {
+            let col = Color32::from_rgb(82, 148, 226);
+            let box_r = egui::Rect::from_center_size(c, egui::vec2(11.0, 13.0));
+            let s = egui::Stroke::new(1.1, col);
+            p.rect_stroke(box_r, 1.5, s, egui::StrokeKind::Inside);
+            p.line_segment([at(-3.0, -2.5), at(3.0, -2.5)], s);
+            p.line_segment([at(-3.0, 0.5), at(3.0, 0.5)], s);
+            p.line_segment([at(-3.0, 3.5), at(1.5, 3.5)], s);
+        }
+        FileCategory::Drawing => {
+            let col = Color32::from_rgb(56, 184, 195);
+            let s = egui::Stroke::new(1.2, col);
+            p.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(12.5, 11.0)),
+                1.0,
+                s,
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment([at(-4.0, 3.0), at(4.0, -3.0)], s);
+            p.circle_stroke(at(-2.5, -1.8), 1.8, s);
+        }
+        FileCategory::Ifc | FileCategory::Model3d => {
+            let col = if matches!(cat, FileCategory::Ifc) {
+                Color32::from_rgb(106, 142, 240)
+            } else {
+                Color32::from_rgb(165, 114, 232)
+            };
+            let s = egui::Stroke::new(1.15, col);
+            let top = at(0.0, -5.8);
+            let tl = at(-5.2, -2.8);
+            let tr = at(5.2, -2.8);
+            let bl = at(-5.2, 3.2);
+            let br = at(5.2, 3.2);
+            let bot = at(0.0, 6.0);
+            let mid = at(0.0, 0.2);
+            for (a, b) in [
+                (top, tr), (tr, br), (br, bot), (bot, bl), (bl, tl), (tl, top),
+                (tl, mid), (tr, mid), (mid, bot),
+            ] {
+                p.line_segment([a, b], s);
+            }
+        }
+        FileCategory::Image => {
+            let col = Color32::from_rgb(224, 154, 68);
+            let s = egui::Stroke::new(1.15, col);
+            p.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(12.5, 10.5)),
+                1.2,
+                s,
+                egui::StrokeKind::Inside,
+            );
+            p.circle_filled(at(-3.0, -2.0), 1.3, col);
+            p.line_segment([at(-4.5, 3.5), at(-1.0, 0.0)], s);
+            p.line_segment([at(-1.0, 0.0), at(1.2, 2.0)], s);
+            p.line_segment([at(1.2, 2.0), at(3.2, -0.5)], s);
+            p.line_segment([at(3.2, -0.5), at(5.0, 3.5)], s);
+        }
+        FileCategory::Audio => {
+            let col = Color32::from_rgb(223, 107, 158);
+            p.circle_filled(at(-3.0, 3.8), 2.1, col);
+            p.circle_filled(at(3.2, 2.5), 2.1, col);
+            p.line_segment([at(-1.2, 3.8), at(-1.2, -4.5)], egui::Stroke::new(1.4, col));
+            p.line_segment([at(5.0, 2.5), at(5.0, -5.5)], egui::Stroke::new(1.4, col));
+            p.line_segment([at(-1.2, -4.5), at(5.0, -5.5)], egui::Stroke::new(2.0, col));
+        }
+        FileCategory::Video => {
+            let col = Color32::from_rgb(224, 108, 85);
+            p.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(13.0, 10.0)),
+                1.5,
+                egui::Stroke::new(1.2, col),
+                egui::StrokeKind::Inside,
+            );
+            p.add(egui::Shape::convex_polygon(
+                vec![at(-2.0, -2.8), at(-2.0, 2.8), at(3.2, 0.0)],
+                col,
+                egui::Stroke::NONE,
+            ));
+        }
+        FileCategory::Code => {
+            let col = Color32::from_rgb(92, 184, 150);
+            let s = egui::Stroke::new(1.3, col);
+            p.line_segment([at(-2.2, -3.5), at(-5.5, 0.0)], s);
+            p.line_segment([at(-5.5, 0.0), at(-2.2, 3.5)], s);
+            p.line_segment([at(2.2, -3.5), at(5.5, 0.0)], s);
+            p.line_segment([at(5.5, 0.0), at(2.2, 3.5)], s);
+            p.line_segment([at(0.8, -4.0), at(-0.8, 4.0)], s);
+        }
+        FileCategory::Archive => {
+            let col = Color32::from_rgb(201, 162, 75);
+            let s = egui::Stroke::new(1.2, col);
+            let box_r = egui::Rect::from_center_size(c, egui::vec2(12.0, 11.5));
+            p.rect_stroke(box_r, 1.2, s, egui::StrokeKind::Inside);
+            p.line_segment([egui::pos2(box_r.left(), c.y - 2.0), egui::pos2(box_r.right(), c.y - 2.0)], s);
+            p.line_segment([at(0.0, -2.0), at(0.0, 4.5)], s);
+        }
+        FileCategory::Other => {
+            let box_r = egui::Rect::from_center_size(c, egui::vec2(10.5, 12.5));
+            p.rect_stroke(
+                box_r,
+                1.2,
+                egui::Stroke::new(1.1, neutral),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
 }
 
 fn standard_user_folders() -> Vec<(String, PathBuf)> {
