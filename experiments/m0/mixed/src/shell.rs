@@ -633,9 +633,10 @@ struct CadSession {
 impl CadSession {
     fn new(drawing: super::dwg_preview::CadDrawing) -> Self {
         let count = drawing.spaces.len().max(1);
+        let active_space = if drawing.spaces.len() > 1 { 1 } else { 0 };
         Self {
             drawing,
-            active_space: 0,
+            active_space,
             views: vec![(1.0, egui::Vec2::ZERO); count],
         }
     }
@@ -3483,37 +3484,76 @@ impl Shell {
                 } else {
                     Color32::from_rgb(232, 238, 246)
                 }
-            } else if light_mode && c.r() > 195 && c.g() > 195 && c.b() > 195 {
-                Color32::from_rgb(24, 30, 38)
+            } else if light_mode {
+                if c.r() > 235 && c.g() > 235 && c.b() > 235 {
+                    Color32::from_rgb(22, 26, 34)
+                } else if c.r() > 220 && c.g() > 220 && c.b() < 90 {
+                    // Darken bright yellow slightly on white paper so it remains legible.
+                    Color32::from_rgb(185, 145, 0)
+                } else if c.r() < 90 && c.g() > 220 && c.b() > 220 {
+                    Color32::from_rgb(0, 155, 175)
+                } else if c.r() < 90 && c.g() > 220 && c.b() < 90 {
+                    Color32::from_rgb(0, 165, 65)
+                } else {
+                    c
+                }
             } else {
                 c
             }
         };
-        for &(a, b, color, dash) in &space.segments {
-            let sa = to_screen(a);
-            let sb = to_screen(b);
-            let min_x = sa.x.min(sb.x);
-            let max_x = sa.x.max(sb.x);
-            let min_y = sa.y.min(sb.y);
-            let max_y = sa.y.max(sb.y);
-            if max_x < rect.left()
-                || min_x > rect.right()
-                || max_y < rect.top()
-                || min_y > rect.bottom()
+        let inv_scale = 1.0 / scale.max(1e-9);
+        let vis_min_x = world_cx + (rect.left() - center.x) * inv_scale;
+        let vis_max_x = world_cx + (rect.right() - center.x) * inv_scale;
+        let vis_min_y = world_cy - (rect.bottom() - center.y) * inv_scale;
+        let vis_max_y = world_cy - (rect.top() - center.y) * inv_scale;
+        let mut drawn = 0_usize;
+        const MAX_DRAWN_PER_FRAME: usize = 80_000;
+        'chunks: for chunk in &space.chunks {
+            if chunk.max[0] < vis_min_x
+                || chunk.min[0] > vis_max_x
+                || chunk.max[1] < vis_min_y
+                || chunk.min[1] > vis_max_y
             {
                 continue;
             }
-            let stroke = egui::Stroke::new(1.0, map_color(color));
-            if dash > 0.0 {
-                let dash_px = (dash * scale).clamp(3.0, 24.0);
-                painter.add(egui::Shape::dashed_line(
-                    &[sa, sb],
-                    stroke,
-                    dash_px,
-                    (dash_px * 0.6).max(2.0),
-                ));
-            } else {
-                painter.line_segment([sa, sb], stroke);
+            for &(a, b, color, dash) in &space.segments[chunk.start..chunk.start + chunk.len] {
+                let sa = to_screen(a);
+                let sb = to_screen(b);
+                let min_x = sa.x.min(sb.x);
+                let max_x = sa.x.max(sb.x);
+                let min_y = sa.y.min(sb.y);
+                let max_y = sa.y.max(sb.y);
+                if max_x < rect.left()
+                    || min_x > rect.right()
+                    || max_y < rect.top()
+                    || min_y > rect.bottom()
+                {
+                    continue;
+                }
+                let span_px = (max_x - min_x) + (max_y - min_y);
+                if span_px < 0.75 {
+                    continue;
+                }
+                let stroke = egui::Stroke::new(1.0, map_color(color));
+                if dash > 0.0 && span_px >= 6.0 {
+                    let dash_px = (dash * scale).clamp(2.5, 28.0);
+                    if dash_px >= 2.5 && span_px > dash_px * 1.4 {
+                        painter.add(egui::Shape::dashed_line(
+                            &[sa, sb],
+                            stroke,
+                            dash_px,
+                            (dash_px * 0.55).max(2.0),
+                        ));
+                    } else {
+                        painter.line_segment([sa, sb], stroke);
+                    }
+                } else {
+                    painter.line_segment([sa, sb], stroke);
+                }
+                drawn += 1;
+                if drawn >= MAX_DRAWN_PER_FRAME {
+                    break 'chunks;
+                }
             }
         }
         for poly in &space.wipeouts {

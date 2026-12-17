@@ -3,6 +3,7 @@ use acadrust::{
     CadDocument, DwgReader, DxfReader,
     entities::EntityType,
     objects::ObjectType,
+    tables::Layer,
 };
 use eframe::egui::Color32;
 use std::{
@@ -13,12 +14,21 @@ use std::{
 };
 
 const MAX_SOURCE: u64 = 64 * 1024 * 1024;
-const MAX_SEGMENTS_PER_SPACE: usize = 2_000_000;
+const MAX_SEGMENTS_PER_SPACE: usize = 1_500_000;
+const CHUNK_SIZE: usize = 512;
+
+pub(super) struct SegChunk {
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+    pub start: usize,
+    pub len: usize,
+}
 
 pub(super) struct CadSpace {
     pub name: String,
     pub is_model: bool,
     pub segments: Vec<([f32; 2], [f32; 2], Color32, f32)>,
+    pub chunks: Vec<SegChunk>,
     pub wipeouts: Vec<Vec<[f32; 2]>>,
     pub texts: Vec<([f32; 2], f32, f32, f32, String, Color32)>,
     pub min: [f32; 2],
@@ -54,15 +64,204 @@ fn load_cad_doc(path: &Path) -> Result<CadDocument, String> {
     }
 }
 
+struct DocIndex<'a> {
+    layers: HashMap<String, &'a Layer>,
+    linetypes: HashMap<String, f32>,
+    blocks: HashMap<String, Vec<&'a EntityType>>,
+    base_points: HashMap<String, [f64; 2]>,
+    ltscale: f64,
+}
+
+impl<'a> DocIndex<'a> {
+    fn build(doc: &'a CadDocument) -> Self {
+        let mut layers = HashMap::with_capacity(doc.layers.len());
+        for l in doc.layers.iter() {
+            layers.insert(l.name.to_ascii_lowercase(), l);
+        }
+        let mut linetypes = HashMap::with_capacity(doc.line_types.len());
+        for lt in doc.line_types.iter() {
+            let key = lt.name.trim().to_ascii_lowercase();
+            let dash = lt
+                .elements
+                .iter()
+                .find_map(|e| (e.length > 1e-4).then_some(e.length as f32))
+                .or_else(|| {
+                    (lt.pattern_length > 1e-4).then_some((lt.pattern_length * 0.5) as f32)
+                })
+                .unwrap_or_else(|| fallback_dash_for_name(&key));
+            linetypes.insert(key, dash);
+        }
+        let mut blocks: HashMap<String, Vec<&'a EntityType>> =
+            HashMap::with_capacity(doc.block_records.len());
+        let mut base_points: HashMap<String, [f64; 2]> = HashMap::new();
+        for br in doc.block_records.iter() {
+            let key = br.name.to_ascii_lowercase();
+            let mut list = Vec::new();
+            for e in doc.entities_in_block(&br.name) {
+                if let EntityType::Block(b) = e {
+                    if b.base_point.x.abs() > 1e-6 || b.base_point.y.abs() > 1e-6 {
+                        base_points.insert(key.clone(), [b.base_point.x, b.base_point.y]);
+                    }
+                } else {
+                    list.push(e);
+                }
+            }
+            blocks.insert(key, list);
+        }
+        Self {
+            layers,
+            linetypes,
+            blocks,
+            base_points,
+            ltscale: doc.header.linetype_scale.max(0.01),
+        }
+    }
+
+    fn layer(&self, name: &str) -> Option<&'a Layer> {
+        self.layers.get(&name.to_ascii_lowercase()).copied()
+    }
+}
+
+fn fallback_dash_for_name(lt_lower: &str) -> f32 {
+    if lt_lower.is_empty()
+        || lt_lower == "continuous"
+        || lt_lower == "bylayer"
+        || lt_lower == "byblock"
+    {
+        0.0
+    } else if lt_lower.contains("dot") {
+        2.0
+    } else if lt_lower.contains("center") || lt_lower.contains("phantom") {
+        10.0
+    } else {
+        6.0
+    }
+}
+
+struct LayerInterner {
+    to_id: HashMap<String, u16>,
+}
+
+impl LayerInterner {
+    fn new() -> Self {
+        Self {
+            to_id: HashMap::new(),
+        }
+    }
+    fn id(&mut self, layer: &str) -> u16 {
+        let key = layer.to_ascii_lowercase();
+        if let Some(&id) = self.to_id.get(&key) {
+            return id;
+        }
+        let next = self.to_id.len().min(u16::MAX as usize) as u16;
+        self.to_id.insert(key, next);
+        next
+    }
+}
+
+struct SpaceBuilder {
+    space: CadSpace,
+    seg_layers: Vec<u16>,
+    text_layers: Vec<u16>,
+}
+
+impl SpaceBuilder {
+    fn new(name: String, is_model: bool) -> Self {
+        Self {
+            space: CadSpace {
+                name,
+                is_model,
+                segments: Vec::new(),
+                chunks: Vec::new(),
+                wipeouts: Vec::new(),
+                texts: Vec::new(),
+                min: [f32::INFINITY, f32::INFINITY],
+                max: [f32::NEG_INFINITY, f32::NEG_INFINITY],
+            },
+            seg_layers: Vec::new(),
+            text_layers: Vec::new(),
+        }
+    }
+
+    fn push_seg(&mut self, a: [f32; 2], b: [f32; 2], color: Color32, dash: f32, layer_id: u16) {
+        if !a[0].is_finite() || !a[1].is_finite() || !b[0].is_finite() || !b[1].is_finite() {
+            return;
+        }
+        if self.space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
+            return;
+        }
+        for p in [a, b] {
+            self.space.min[0] = self.space.min[0].min(p[0]);
+            self.space.min[1] = self.space.min[1].min(p[1]);
+            self.space.max[0] = self.space.max[0].max(p[0]);
+            self.space.max[1] = self.space.max[1].max(p[1]);
+        }
+        self.space.segments.push((a, b, color, dash));
+        self.seg_layers.push(layer_id);
+    }
+
+    fn push_text(
+        &mut self,
+        pos: [f32; 2],
+        h: f32,
+        wrap_w: f32,
+        rot: f32,
+        text: String,
+        color: Color32,
+        layer_id: u16,
+    ) {
+        if !pos[0].is_finite() || !pos[1].is_finite() {
+            return;
+        }
+        self.space.texts.push((pos, h, wrap_w, rot, text, color));
+        self.text_layers.push(layer_id);
+    }
+
+    fn finalize(mut self) -> (CadSpace, Vec<u16>, Vec<u16>) {
+        if !self.space.min[0].is_finite() {
+            self.space.min = [0.0, 0.0];
+            self.space.max = [100.0, 100.0];
+        }
+        self.space.chunks = build_chunks(&self.space.segments);
+        (self.space, self.seg_layers, self.text_layers)
+    }
+}
+
+fn build_chunks(segments: &[([f32; 2], [f32; 2], Color32, f32)]) -> Vec<SegChunk> {
+    let mut chunks = Vec::with_capacity((segments.len() + CHUNK_SIZE - 1) / CHUNK_SIZE);
+    let mut start = 0;
+    while start < segments.len() {
+        let end = (start + CHUNK_SIZE).min(segments.len());
+        let mut min = [f32::INFINITY, f32::INFINITY];
+        let mut max = [f32::NEG_INFINITY, f32::NEG_INFINITY];
+        for &(a, b, _, _) in &segments[start..end] {
+            min[0] = min[0].min(a[0]).min(b[0]);
+            min[1] = min[1].min(a[1]).min(b[1]);
+            max[0] = max[0].max(a[0]).max(b[0]);
+            max[1] = max[1].max(a[1]).max(b[1]);
+        }
+        chunks.push(SegChunk {
+            min,
+            max,
+            start,
+            len: end - start,
+        });
+        start = end;
+    }
+    chunks
+}
+
 pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
     if !accepts(path) || !fs::symlink_metadata(path).map_err(|e| e.to_string())?.is_file() {
         return Err("Select a regular DWG or DXF file".into());
     }
     let doc = load_cad_doc(path)?;
-    let mut xrefs: HashMap<String, CadDocument> = HashMap::new();
+    let main_idx = DocIndex::build(&doc);
+
+    let mut xref_docs: Vec<(String, CadDocument)> = Vec::new();
     if let Some(parent) = path.parent() {
         for br in doc.block_records.iter() {
-            if xrefs.len() >= 16 {
+            if xref_docs.len() >= 12 {
                 break;
             }
             if (br.flags.is_xref || br.flags.is_xref_overlay) && !br.xref_path.trim().is_empty() {
@@ -84,31 +283,31 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                 if let Some(xp) = resolved {
                     if xp != path {
                         if let Ok(xdoc) = load_cad_doc(&xp) {
-                            xrefs.insert(br.name.to_ascii_lowercase(), xdoc);
+                            xref_docs.push((br.name.to_ascii_lowercase(), xdoc));
                         }
                     }
                 }
             }
         }
     }
+    let xref_indices: HashMap<String, DocIndex<'_>> = xref_docs
+        .iter()
+        .map(|(k, xdoc)| (k.clone(), DocIndex::build(xdoc)))
+        .collect();
 
+    let mut interner = LayerInterner::new();
     let mut spaces = Vec::new();
     let mut total_entities = 0_usize;
 
-    let model = extract_space(
-        &doc,
-        &xrefs,
-        "*Model_Space",
+    let (model, model_seg_layers, model_text_layers) = extract_space(
+        &main_idx,
+        &xref_indices,
+        "*model_space",
         "Model".to_owned(),
         true,
-        &HashSet::new(),
+        &mut interner,
         &mut total_entities,
     );
-    let model_segments = model.segments.clone();
-    let model_texts = model.texts.clone();
-    let model_min = model.min;
-    let model_max = model.max;
-    spaces.push(model);
 
     let mut layouts: Vec<(String, String)> = Vec::new();
     for block in doc.block_records.iter() {
@@ -131,54 +330,57 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                 })
                 .unwrap_or_else(|| bname.trim_start_matches('*').to_owned());
             if !label.eq_ignore_ascii_case("Model") {
-                layouts.push((bname.clone(), label));
+                layouts.push((bname.to_ascii_lowercase(), label));
             }
         }
     }
     layouts.sort_by(|a, b| a.1.cmp(&b.1));
-    for (block_name, label) in layouts {
-        let mut space = extract_space(
-            &doc,
-            &xrefs,
-            &block_name,
-            label,
-            false,
-            &HashSet::new(),
-            &mut total_entities,
-        );
-        // Project Model_Space into any active Paper Space viewports using the viewport's camera.
-        for entity in doc.entities_in_block(&block_name) {
-            if let EntityType::Viewport(vp) = entity {
-                if vp.id > 1
-                    && !vp.common.invisible
-                    && vp.width > 0.0
-                    && vp.height > 0.0
-                    && !model_segments.is_empty()
-                {
-                    let vp_frozen: HashSet<String> = vp
-                        .frozen_layers
-                        .iter()
-                        .filter_map(|h| {
-                            doc.layers
-                                .iter()
-                                .find(|l| l.handle == *h)
-                                .map(|l| l.name.to_ascii_lowercase())
-                        })
-                        .collect();
-                    let (src_segs, src_texts) = if vp_frozen.is_empty() {
-                        (&model_segments, &model_texts)
-                    } else {
-                        let mut dummy = 0_usize;
-                        let filtered = extract_space(
-                            &doc,
-                            &xrefs,
-                            "*Model_Space",
-                            String::new(),
-                            true,
-                            &vp_frozen,
-                            &mut dummy,
-                        );
-                        // Store into local bindings via Cow-like approach below
+
+    let model_min = model.min;
+    let model_max = model.max;
+    for (block_key, label) in layouts {
+        let mut builder = SpaceBuilder::new(label, false);
+        if let Some(ents) = main_idx.blocks.get(&block_key) {
+            let xf = Xform2::identity();
+            for &entity in ents {
+                total_entities += 1;
+                collect_entity(
+                    &main_idx,
+                    &xref_indices,
+                    entity,
+                    xf,
+                    "",
+                    Color32::from_rgb(255, 255, 255),
+                    0.0,
+                    0,
+                    false,
+                    &mut interner,
+                    &mut builder,
+                );
+                if builder.space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
+                    break;
+                }
+            }
+            // Project Model_Space into active Paper Space viewports in a single O(M) pass.
+            for &entity in ents {
+                if let EntityType::Viewport(vp) = entity {
+                    if vp.id > 1
+                        && !vp.common.invisible
+                        && vp.width > 0.0
+                        && vp.height > 0.0
+                        && !model.segments.is_empty()
+                    {
+                        let frozen_ids: HashSet<u16> = vp
+                            .frozen_layers
+                            .iter()
+                            .filter_map(|h| {
+                                doc.layers
+                                    .iter()
+                                    .find(|l| l.handle == *h)
+                                    .and_then(|l| interner.to_id.get(&l.name.to_ascii_lowercase()))
+                                    .copied()
+                            })
+                            .collect();
                         let (mcx, mcy, scale, twist) = if vp.view_height > 0.0 {
                             (
                                 vp.view_target.x + vp.view_center.x,
@@ -209,94 +411,95 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                         let max_x = (vp.center.x + vp.width * 0.5) as f32;
                         let min_y = (vp.center.y - vp.height * 0.5) as f32;
                         let max_y = (vp.center.y + vp.height * 0.5) as f32;
-                        for &(a, b, color, dash) in &filtered.segments {
-                            if let Some((ca, cb)) =
-                                clip_segment_rect(project(a), project(b), min_x, min_y, max_x, max_y)
-                            {
-                                push_seg(&mut space, ca, cb, color, dash * scale as f32);
+                        let has_frozen = !frozen_ids.is_empty();
+                        for (&(a, b, color, dash), &lid) in
+                            model.segments.iter().zip(&model_seg_layers)
+                        {
+                            if has_frozen && frozen_ids.contains(&lid) {
+                                continue;
+                            }
+                            if let Some((ca, cb)) = clip_segment_rect(
+                                project(a),
+                                project(b),
+                                min_x,
+                                min_y,
+                                max_x,
+                                max_y,
+                            ) {
+                                builder.push_seg(ca, cb, color, dash * scale as f32, lid);
                             }
                         }
-                        for (pos, h, wrap_w, rot, text, color) in &filtered.texts {
+                        for ((pos, h, wrap_w, rot, text, color), &lid) in
+                            model.texts.iter().zip(&model_text_layers)
+                        {
+                            if has_frozen && frozen_ids.contains(&lid) {
+                                continue;
+                            }
                             let pp = project(*pos);
-                            if pp[0] >= min_x && pp[0] <= max_x && pp[1] >= min_y && pp[1] <= max_y
+                            if pp[0] >= min_x
+                                && pp[0] <= max_x
+                                && pp[1] >= min_y
+                                && pp[1] <= max_y
                             {
-                                space.texts.push((
+                                builder.push_text(
                                     pp,
                                     *h * scale as f32,
                                     *wrap_w * scale as f32,
                                     *rot + twist as f32,
                                     text.clone(),
                                     *color,
-                                ));
+                                    lid,
+                                );
                             }
-                        }
-                        continue;
-                    };
-                    let _ = (src_segs, src_texts);
-                    let (mcx, mcy, scale, twist) = if vp.view_height > 0.0 {
-                        (
-                            vp.view_target.x + vp.view_center.x,
-                            vp.view_target.y + vp.view_center.y,
-                            vp.height / vp.view_height,
-                            vp.twist_angle,
-                        )
-                    } else {
-                        let mw = (model_max[0] - model_min[0]).max(1e-3) as f64;
-                        let mh = (model_max[1] - model_min[1]).max(1e-3) as f64;
-                        (
-                            (model_min[0] + model_max[0]) as f64 * 0.5,
-                            (model_min[1] + model_max[1]) as f64 * 0.5,
-                            ((vp.width * 0.9) / mw).min((vp.height * 0.9) / mh),
-                            0.0,
-                        )
-                    };
-                    let (ts, tc) = twist.sin_cos();
-                    let project = |pt: [f32; 2]| -> [f32; 2] {
-                        let dx = f64::from(pt[0]) - mcx;
-                        let dy = f64::from(pt[1]) - mcy;
-                        let rx = dx * tc - dy * ts;
-                        let ry = dx * ts + dy * tc;
-                        [
-                            (vp.center.x + rx * scale) as f32,
-                            (vp.center.y + ry * scale) as f32,
-                        ]
-                    };
-                    let min_x = (vp.center.x - vp.width * 0.5) as f32;
-                    let max_x = (vp.center.x + vp.width * 0.5) as f32;
-                    let min_y = (vp.center.y - vp.height * 0.5) as f32;
-                    let max_y = (vp.center.y + vp.height * 0.5) as f32;
-                    for &(a, b, color, dash) in &model_segments {
-                        let pa = project(a);
-                        let pb = project(b);
-                        if let Some((ca, cb)) =
-                            clip_segment_rect(pa, pb, min_x, min_y, max_x, max_y)
-                        {
-                            push_seg(&mut space, ca, cb, color, dash * scale as f32);
-                        }
-                    }
-                    for (pos, h, wrap_w, rot, text, color) in &model_texts {
-                        let pp = project(*pos);
-                        if pp[0] >= min_x && pp[0] <= max_x && pp[1] >= min_y && pp[1] <= max_y {
-                            space.texts.push((
-                                pp,
-                                *h * scale as f32,
-                                *wrap_w * scale as f32,
-                                *rot + twist as f32,
-                                text.clone(),
-                                *color,
-                            ));
                         }
                     }
                 }
             }
         }
+        let (space, _, _) = builder.finalize();
         spaces.push(space);
     }
 
+    spaces.insert(0, model);
     Ok(CadDrawing {
         spaces,
         entity_count: total_entities,
     })
+}
+
+fn extract_space(
+    idx: &DocIndex<'_>,
+    xrefs: &HashMap<String, DocIndex<'_>>,
+    block_key: &str,
+    label: String,
+    is_model: bool,
+    interner: &mut LayerInterner,
+    total_entities: &mut usize,
+) -> (CadSpace, Vec<u16>, Vec<u16>) {
+    let mut builder = SpaceBuilder::new(label, is_model);
+    let xf = Xform2::identity();
+    if let Some(ents) = idx.blocks.get(block_key) {
+        for &entity in ents {
+            *total_entities += 1;
+            collect_entity(
+                idx,
+                xrefs,
+                entity,
+                xf,
+                "",
+                Color32::from_rgb(255, 255, 255),
+                0.0,
+                0,
+                false,
+                interner,
+                &mut builder,
+            );
+            if builder.space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
+                break;
+            }
+        }
+    }
+    builder.finalize()
 }
 
 fn clip_segment_rect(
@@ -354,109 +557,126 @@ fn effective_layer<'a>(entity_layer: &'a str, parent_layer: &'a str) -> &'a str 
     }
 }
 
-fn find_layer<'a>(doc: &'a CadDocument, layer_name: &str) -> Option<&'a acadrust::tables::Layer> {
-    doc.layers
-        .get(layer_name)
-        .or_else(|| doc.layers.iter().find(|l| l.name.eq_ignore_ascii_case(layer_name)))
-}
-
-fn is_layer_frozen(
-    doc: &CadDocument,
-    layer_name: &str,
-    extra_frozen: &HashSet<String>,
-) -> bool {
-    find_layer(doc, layer_name).is_some_and(|l| l.flags.frozen)
-        || extra_frozen.contains(&layer_name.to_ascii_lowercase())
-}
-
-fn is_layer_off(doc: &CadDocument, layer_name: &str) -> bool {
-    find_layer(doc, layer_name).is_some_and(|l| l.flags.off)
-}
-
-fn is_layer_hidden(doc: &CadDocument, layer_name: &str) -> bool {
-    find_layer(doc, layer_name).is_some_and(|l| l.flags.off || l.flags.frozen)
-}
-
-fn is_entity_hidden(
-    doc: &CadDocument,
-    common: &acadrust::entities::EntityCommon,
-    parent_layer: &str,
-    extra_frozen: &HashSet<String>,
-) -> bool {
-    if common.invisible {
-        return true;
-    }
-    let layer = effective_layer(&common.layer, parent_layer);
-    is_layer_frozen(doc, layer, extra_frozen) || is_layer_off(doc, layer)
-}
-
 fn resolve_entity_color(
-    doc: &CadDocument,
+    idx: &DocIndex<'_>,
     common: &acadrust::entities::EntityCommon,
     parent_layer: &str,
+    parent_color: Color32,
 ) -> Color32 {
     if let Some((r, g, b)) = common.color.rgb() {
         return Color32::from_rgb(r, g, b);
     }
-    let idx = common.color.index().unwrap_or(256);
-    let resolved_idx = if idx == 256 || idx == 0 {
-        let layer_name = effective_layer(&common.layer, parent_layer);
-        doc.layers
-            .get(layer_name)
-            .and_then(|l| l.color.index())
-            .unwrap_or(7)
-    } else {
-        idx
-    };
-    aci_index_to_color(resolved_idx)
-}
-
-fn aci_index_to_color(index: u16) -> Color32 {
-    match index {
-        1 => Color32::from_rgb(235, 85, 85),
-        2 => Color32::from_rgb(235, 215, 80),
-        3 => Color32::from_rgb(90, 210, 110),
-        4 => Color32::from_rgb(80, 215, 220),
-        5 => Color32::from_rgb(95, 145, 240),
-        6 => Color32::from_rgb(215, 110, 225),
-        7 => Color32::from_rgb(215, 222, 232),
-        8 => Color32::from_rgb(130, 138, 148),
-        9 => Color32::from_rgb(175, 182, 192),
-        10..=19 => Color32::from_rgb(230, 95, 85),
-        20..=29 => Color32::from_rgb(235, 140, 75),
-        30..=49 => Color32::from_rgb(235, 185, 75),
-        50..=69 => Color32::from_rgb(175, 225, 85),
-        70..=109 => Color32::from_rgb(85, 205, 125),
-        110..=139 => Color32::from_rgb(85, 205, 205),
-        140..=179 => Color32::from_rgb(95, 155, 235),
-        180..=219 => Color32::from_rgb(185, 115, 230),
-        220..=249 => Color32::from_rgb(225, 115, 175),
-        250..=255 => {
-            let v = 70 + ((index - 250) as u8) * 32;
-            Color32::from_rgb(v, v, v)
-        }
-        _ => Color32::from_rgb(215, 222, 232),
+    let ci = common.color.index().unwrap_or(256);
+    if ci == 0 {
+        return parent_color;
     }
+    if ci == 256 {
+        let layer_name = effective_layer(&common.layer, parent_layer);
+        if let Some(layer) = idx.layer(layer_name) {
+            if let Some((r, g, b)) = layer.color.rgb() {
+                return Color32::from_rgb(r, g, b);
+            }
+            return aci_index_to_color(layer.color.index().unwrap_or(7));
+        }
+        return Color32::from_rgb(255, 255, 255);
+    }
+    aci_index_to_color(ci)
 }
 
-fn resolve_dash_world(doc: &CadDocument, common: &acadrust::entities::EntityCommon) -> f32 {
-    let lt = common.linetype.trim().to_ascii_uppercase();
-    let dashed = !lt.is_empty()
-        && lt != "CONTINUOUS"
-        && lt != "BYLAYER"
-        && lt != "BYBLOCK";
-    if !dashed {
+fn resolve_dash_world(
+    idx: &DocIndex<'_>,
+    common: &acadrust::entities::EntityCommon,
+    parent_layer: &str,
+    parent_dash: f32,
+) -> f32 {
+    let raw_lt = common.linetype.trim().to_ascii_lowercase();
+    if raw_lt == "byblock" {
+        return parent_dash;
+    }
+    let resolved_lt = if raw_lt.is_empty() || raw_lt == "bylayer" {
+        let layer_name = effective_layer(&common.layer, parent_layer);
+        idx.layer(layer_name)
+            .map(|l| l.line_type.trim().to_ascii_lowercase())
+            .unwrap_or_default()
+    } else {
+        raw_lt
+    };
+    if resolved_lt.is_empty()
+        || resolved_lt == "continuous"
+        || resolved_lt == "bylayer"
+        || resolved_lt == "byblock"
+    {
         return 0.0;
     }
-    let scale = (common.linetype_scale * doc.header.linetype_scale.max(0.01)).max(0.05);
-    let base = if lt.contains("DOT") {
-        2.0
-    } else if lt.contains("CENTER") || lt.contains("PHANTOM") {
-        10.0
-    } else {
-        6.0
+    let base = idx
+        .linetypes
+        .get(&resolved_lt)
+        .copied()
+        .unwrap_or_else(|| fallback_dash_for_name(&resolved_lt));
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let scale = (common.linetype_scale * idx.ltscale).max(0.01) as f32;
+    base * scale
+}
+
+// Standard AutoCAD Color Index (ACI) 0..=255 RGB palette.
+fn aci_index_to_color(index: u16) -> Color32 {
+    let i = index.min(255) as usize;
+    let [r, g, b] = match i {
+        0 => [255, 255, 255],
+        1 => [255, 0, 0],
+        2 => [255, 255, 0],
+        3 => [0, 255, 0],
+        4 => [0, 255, 255],
+        5 => [0, 0, 255],
+        6 => [255, 0, 255],
+        7 => [255, 255, 255],
+        8 => [128, 128, 128],
+        9 => [192, 192, 192],
+        250 => [51, 51, 51],
+        251 => [91, 91, 91],
+        252 => [132, 132, 132],
+        253 => [173, 173, 173],
+        254 => [214, 214, 214],
+        255 => [255, 255, 255],
+        10..=249 => {
+            // AutoCAD ACI 10..249: 24 hue families x 10 shades (5 brightness x 2 saturation).
+            let hue_idx = (i - 10) / 10; // 0..23
+            let shade = (i - 10) % 10; // 0..9
+            let h = (hue_idx as f32) * 15.0; // degrees 0..345
+            let val = match shade / 2 {
+                0 => 1.00,
+                1 => 0.80,
+                2 => 0.60,
+                3 => 0.45,
+                _ => 0.30,
+            };
+            let sat = if shade % 2 == 0 { 1.0 } else { 0.5 };
+            hsv_to_rgb(h, sat, val)
+        }
+        _ => [255, 255, 255],
     };
-    (base * scale) as f32
+    Color32::from_rgb(r, g, b)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match (h as i32) / 60 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [
+        ((r + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
 }
 
 fn clean_mtext(raw: &str) -> String {
@@ -566,7 +786,10 @@ impl Xform2 {
         let sx = x * self.sx;
         let sy = y * self.sy;
         let (s, c) = self.rot.sin_cos();
-        [(self.tx + sx * c - sy * s) as f32, (self.ty + sx * s + sy * c) as f32]
+        [
+            (self.tx + sx * c - sy * s) as f32,
+            (self.ty + sx * s + sy * c) as f32,
+        ]
     }
     fn compose(self, child: Self) -> Self {
         let p = self.apply(child.tx, child.ty);
@@ -580,108 +803,68 @@ impl Xform2 {
     }
 }
 
-fn extract_space(
-    doc: &CadDocument,
-    xrefs: &HashMap<String, CadDocument>,
-    block_name: &str,
-    label: String,
-    is_model: bool,
-    extra_frozen: &HashSet<String>,
-    total_entities: &mut usize,
-) -> CadSpace {
-    let mut space = CadSpace {
-        name: label,
-        is_model,
-        segments: Vec::new(),
-        wipeouts: Vec::new(),
-        texts: Vec::new(),
-        min: [f32::INFINITY, f32::INFINITY],
-        max: [f32::NEG_INFINITY, f32::NEG_INFINITY],
-    };
-    let xf = Xform2::identity();
-    for entity in doc.entities_in_block(block_name) {
-        *total_entities += 1;
-        collect_entity(doc, xrefs, entity, xf, "", extra_frozen, 0, &mut space);
-        if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
-            break;
-        }
-    }
-    if !space.min[0].is_finite() {
-        space.min = [0.0, 0.0];
-        space.max = [100.0, 100.0];
-    }
-    space
-}
-
-fn push_seg(space: &mut CadSpace, a: [f32; 2], b: [f32; 2], color: Color32, dash: f32) {
-    if !a[0].is_finite() || !a[1].is_finite() || !b[0].is_finite() || !b[1].is_finite() {
-        return;
-    }
-    if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
-        return;
-    }
-    for p in [a, b] {
-        space.min[0] = space.min[0].min(p[0]);
-        space.min[1] = space.min[1].min(p[1]);
-        space.max[0] = space.max[0].max(p[0]);
-        space.max[1] = space.max[1].max(p[1]);
-    }
-    space.segments.push((a, b, color, dash));
-}
-
+#[allow(clippy::too_many_arguments)]
 fn collect_entity(
-    doc: &CadDocument,
-    xrefs: &HashMap<String, CadDocument>,
+    idx: &DocIndex<'_>,
+    xrefs: &HashMap<String, DocIndex<'_>>,
     entity: &EntityType,
     xf: Xform2,
     parent_layer: &str,
-    extra_frozen: &HashSet<String>,
+    parent_color: Color32,
+    parent_dash: f32,
     depth: usize,
-    space: &mut CadSpace,
+    in_xref: bool,
+    interner: &mut LayerInterner,
+    out: &mut SpaceBuilder,
 ) {
-    if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
+    if out.space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
         return;
     }
-    if entity.common().invisible {
+    let common = entity.common();
+    if common.invisible {
         return;
     }
-    if let EntityType::Insert(ins) = entity {
-        let ins_layer = effective_layer(&ins.common.layer, parent_layer);
-        // AutoCAD rule: a FROZEN layer hides the entire INSERT; an OFF layer only hides
-        // child entities on layer "0" (which inherit ins_layer), NOT children on other ON layers.
-        if is_layer_frozen(doc, ins_layer, extra_frozen) {
+    let eff_layer = effective_layer(&common.layer, parent_layer);
+    if let EntityType::Insert(_) = entity {
+        // AutoCAD rule: FROZEN layer hides entire INSERT; OFF layer only hides children on layer "0".
+        if idx.layer(eff_layer).is_some_and(|l| l.flags.frozen) {
             return;
         }
-    } else if is_entity_hidden(doc, entity.common(), parent_layer, extra_frozen) {
+    } else if idx
+        .layer(eff_layer)
+        .is_some_and(|l| l.flags.off || l.flags.frozen)
+    {
         return;
     }
+    let lid = interner.id(eff_layer);
+
     match entity {
         EntityType::Line(l) => {
-            let color = resolve_entity_color(doc, &l.common, parent_layer);
-            let dash = resolve_dash_world(doc, &l.common);
-            push_seg(
-                space,
+            let color = resolve_entity_color(idx, &l.common, parent_layer, parent_color);
+            let dash = resolve_dash_world(idx, &l.common, parent_layer, parent_dash);
+            out.push_seg(
                 xf.apply(l.start.x, l.start.y),
                 xf.apply(l.end.x, l.end.y),
                 color,
                 dash,
+                lid,
             );
         }
         EntityType::Circle(c) => {
-            let color = resolve_entity_color(doc, &c.common, parent_layer);
-            let dash = resolve_dash_world(doc, &c.common);
+            let color = resolve_entity_color(idx, &c.common, parent_layer, parent_color);
+            let dash = resolve_dash_world(idx, &c.common, parent_layer, parent_dash);
             let steps = 20;
             let mut prev = xf.apply(c.center.x + c.radius, c.center.y);
             for i in 1..=steps {
                 let a = (i as f64 / steps as f64) * TAU;
                 let cur = xf.apply(c.center.x + c.radius * a.cos(), c.center.y + c.radius * a.sin());
-                push_seg(space, prev, cur, color, dash);
+                out.push_seg(prev, cur, color, dash, lid);
                 prev = cur;
             }
         }
         EntityType::Arc(arc) => {
-            let color = resolve_entity_color(doc, &arc.common, parent_layer);
-            let dash = resolve_dash_world(doc, &arc.common);
+            let color = resolve_entity_color(idx, &arc.common, parent_layer, parent_color);
+            let dash = resolve_dash_world(idx, &arc.common, parent_layer, parent_dash);
             let mut sweep = arc.end_angle - arc.start_angle;
             if sweep <= 0.0 {
                 sweep += TAU;
@@ -697,120 +880,124 @@ fn collect_entity(
                     arc.center.x + arc.radius * a.cos(),
                     arc.center.y + arc.radius * a.sin(),
                 );
-                push_seg(space, prev, cur, color, dash);
+                out.push_seg(prev, cur, color, dash, lid);
                 prev = cur;
             }
         }
         EntityType::LwPolyline(pl) => {
-            let color = resolve_entity_color(doc, &pl.common, parent_layer);
-            let dash = resolve_dash_world(doc, &pl.common);
+            let color = resolve_entity_color(idx, &pl.common, parent_layer, parent_color);
+            let dash = resolve_dash_world(idx, &pl.common, parent_layer, parent_dash);
             if pl.vertices.len() < 2 {
                 return;
             }
             for w in pl.vertices.windows(2) {
                 emit_bulge_seg(
-                    space,
+                    out,
                     xf,
                     [w[0].location.x, w[0].location.y],
                     [w[1].location.x, w[1].location.y],
                     w[0].bulge,
                     color,
                     dash,
+                    lid,
                 );
             }
             if pl.is_closed {
                 let first = &pl.vertices[0];
                 let last = &pl.vertices[pl.vertices.len() - 1];
                 emit_bulge_seg(
-                    space,
+                    out,
                     xf,
                     [last.location.x, last.location.y],
                     [first.location.x, first.location.y],
                     last.bulge,
                     color,
                     dash,
+                    lid,
                 );
             }
         }
         EntityType::Polyline2D(pl) => {
-            let color = resolve_entity_color(doc, &pl.common, parent_layer);
-            let dash = resolve_dash_world(doc, &pl.common);
+            let color = resolve_entity_color(idx, &pl.common, parent_layer, parent_color);
+            let dash = resolve_dash_world(idx, &pl.common, parent_layer, parent_dash);
             if pl.vertices.len() < 2 {
                 return;
             }
             for w in pl.vertices.windows(2) {
                 emit_bulge_seg(
-                    space,
+                    out,
                     xf,
                     [w[0].location.x, w[0].location.y],
                     [w[1].location.x, w[1].location.y],
                     w[0].bulge,
                     color,
                     dash,
+                    lid,
                 );
             }
             if pl.is_closed() {
                 let first = &pl.vertices[0];
                 let last = &pl.vertices[pl.vertices.len() - 1];
                 emit_bulge_seg(
-                    space,
+                    out,
                     xf,
                     [last.location.x, last.location.y],
                     [first.location.x, first.location.y],
                     last.bulge,
                     color,
                     dash,
+                    lid,
                 );
             }
         }
         EntityType::Polyline3D(pl) => {
-            let color = resolve_entity_color(doc, &pl.common, parent_layer);
-            let dash = resolve_dash_world(doc, &pl.common);
+            let color = resolve_entity_color(idx, &pl.common, parent_layer, parent_color);
+            let dash = resolve_dash_world(idx, &pl.common, parent_layer, parent_dash);
             if pl.vertices.len() < 2 {
                 return;
             }
             for w in pl.vertices.windows(2) {
-                push_seg(
-                    space,
+                out.push_seg(
                     xf.apply(w[0].position.x, w[0].position.y),
                     xf.apply(w[1].position.x, w[1].position.y),
                     color,
                     dash,
+                    lid,
                 );
             }
             if pl.is_closed() {
                 let first = &pl.vertices[0];
                 let last = &pl.vertices[pl.vertices.len() - 1];
-                push_seg(
-                    space,
+                out.push_seg(
                     xf.apply(last.position.x, last.position.y),
                     xf.apply(first.position.x, first.position.y),
                     color,
                     dash,
+                    lid,
                 );
             }
         }
         EntityType::Spline(sp) => {
-            let color = resolve_entity_color(doc, &sp.common, parent_layer);
-            let dash = resolve_dash_world(doc, &sp.common);
+            let color = resolve_entity_color(idx, &sp.common, parent_layer, parent_color);
+            let dash = resolve_dash_world(idx, &sp.common, parent_layer, parent_dash);
             let pts = if sp.fit_points.len() >= 2 {
                 &sp.fit_points
             } else {
                 &sp.control_points
             };
             for w in pts.windows(2) {
-                push_seg(
-                    space,
+                out.push_seg(
                     xf.apply(w[0].x, w[0].y),
                     xf.apply(w[1].x, w[1].y),
                     color,
                     dash,
+                    lid,
                 );
             }
         }
         EntityType::Ellipse(el) => {
-            let color = resolve_entity_color(doc, &el.common, parent_layer);
-            let dash = resolve_dash_world(doc, &el.common);
+            let color = resolve_entity_color(idx, &el.common, parent_layer, parent_color);
+            let dash = resolve_dash_world(idx, &el.common, parent_layer, parent_dash);
             let a_len = el.major_axis.x.hypot(el.major_axis.y);
             if a_len > 1e-6 {
                 let rot = el.major_axis.y.atan2(el.major_axis.x);
@@ -833,33 +1020,33 @@ fn collect_entity(
                 for i in 1..=steps {
                     let t = el.start_parameter + sweep * (i as f64 / steps as f64);
                     let cur = eval(t);
-                    push_seg(space, prev, cur, color, dash);
+                    out.push_seg(prev, cur, color, dash, lid);
                     prev = cur;
                 }
             }
         }
         EntityType::Solid(s) => {
-            let color = resolve_entity_color(doc, &s.common, parent_layer);
+            let color = resolve_entity_color(idx, &s.common, parent_layer, parent_color);
             let p0 = xf.apply(s.first_corner.x, s.first_corner.y);
             let p1 = xf.apply(s.second_corner.x, s.second_corner.y);
             let p2 = xf.apply(s.fourth_corner.x, s.fourth_corner.y);
             let p3 = xf.apply(s.third_corner.x, s.third_corner.y);
-            push_seg(space, p0, p1, color, 0.0);
-            push_seg(space, p1, p2, color, 0.0);
-            push_seg(space, p2, p3, color, 0.0);
-            push_seg(space, p3, p0, color, 0.0);
+            out.push_seg(p0, p1, color, 0.0, lid);
+            out.push_seg(p1, p2, color, 0.0, lid);
+            out.push_seg(p2, p3, color, 0.0, lid);
+            out.push_seg(p3, p0, color, 0.0, lid);
         }
         EntityType::Leader(leader) => {
             if leader.vertices.len() >= 2 {
-                let color = resolve_entity_color(doc, &leader.common, parent_layer);
-                let dash = resolve_dash_world(doc, &leader.common);
+                let color = resolve_entity_color(idx, &leader.common, parent_layer, parent_color);
+                let dash = resolve_dash_world(idx, &leader.common, parent_layer, parent_dash);
                 for w in leader.vertices.windows(2) {
-                    push_seg(
-                        space,
+                    out.push_seg(
                         xf.apply(w[0].x, w[0].y),
                         xf.apply(w[1].x, w[1].y),
                         color,
                         dash,
+                        lid,
                     );
                 }
                 if leader.arrow_enabled {
@@ -874,19 +1061,25 @@ fn collect_entity(
                         let px = -uy;
                         let py = ux;
                         let ah = (leader.text_height.max(1.5) * 0.8 * xf.sx.abs()) as f32;
-                        push_seg(
-                            space,
+                        out.push_seg(
                             tip,
-                            [tip[0] + ux * ah + px * ah * 0.45, tip[1] + uy * ah + py * ah * 0.45],
+                            [
+                                tip[0] + ux * ah + px * ah * 0.45,
+                                tip[1] + uy * ah + py * ah * 0.45,
+                            ],
                             color,
                             0.0,
+                            lid,
                         );
-                        push_seg(
-                            space,
+                        out.push_seg(
                             tip,
-                            [tip[0] + ux * ah - px * ah * 0.45, tip[1] + uy * ah - py * ah * 0.45],
+                            [
+                                tip[0] + ux * ah - px * ah * 0.45,
+                                tip[1] + uy * ah - py * ah * 0.45,
+                            ],
                             color,
                             0.0,
+                            lid,
                         );
                     }
                 }
@@ -895,34 +1088,36 @@ fn collect_entity(
         EntityType::Text(t) => {
             let cleaned = clean_mtext(&t.value);
             if !cleaned.is_empty() {
-                let color = resolve_entity_color(doc, &t.common, parent_layer);
+                let color = resolve_entity_color(idx, &t.common, parent_layer, parent_color);
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
                 let rot = (xf.rot + t.rotation) as f32;
-                space.texts.push((
+                out.push_text(
                     pos,
                     (t.height * xf.sy.abs()).max(1e-4) as f32,
                     0.0,
                     rot,
                     cleaned,
                     color,
-                ));
+                    lid,
+                );
             }
         }
         EntityType::MText(t) => {
             let cleaned = clean_mtext(&t.value);
             if !cleaned.is_empty() {
-                let color = resolve_entity_color(doc, &t.common, parent_layer);
+                let color = resolve_entity_color(idx, &t.common, parent_layer, parent_color);
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
                 let wrap_w = (t.rectangle_width * xf.sx.abs()).max(0.0) as f32;
                 let rot = (xf.rot + t.rotation) as f32;
-                space.texts.push((
+                out.push_text(
                     pos,
                     (t.height * xf.sy.abs()).max(1e-4) as f32,
                     wrap_w,
                     rot,
                     cleaned,
                     color,
-                ));
+                    lid,
+                );
             }
         }
         EntityType::AttributeEntity(attr) => {
@@ -931,17 +1126,18 @@ fn collect_entity(
             }
             let cleaned = clean_mtext(&attr.value);
             if !cleaned.is_empty() {
-                let color = resolve_entity_color(doc, &attr.common, parent_layer);
+                let color = resolve_entity_color(idx, &attr.common, parent_layer, parent_color);
                 let pos = xf.apply(attr.insertion_point.x, attr.insertion_point.y);
                 let rot = (xf.rot + attr.rotation) as f32;
-                space.texts.push((
+                out.push_text(
                     pos,
                     (attr.height * xf.sy.abs()).max(1e-4) as f32,
                     0.0,
                     rot,
                     cleaned,
                     color,
-                ));
+                    lid,
+                );
             }
         }
         EntityType::AttributeDefinition(attdef) => {
@@ -950,25 +1146,26 @@ fn collect_entity(
             }
             let cleaned = clean_mtext(&attdef.default_value);
             if !cleaned.is_empty() {
-                let color = resolve_entity_color(doc, &attdef.common, parent_layer);
+                let color = resolve_entity_color(idx, &attdef.common, parent_layer, parent_color);
                 let pos = xf.apply(attdef.insertion_point.x, attdef.insertion_point.y);
                 let rot = (xf.rot + attdef.rotation) as f32;
-                space.texts.push((
+                out.push_text(
                     pos,
                     (attdef.height * xf.sy.abs()).max(1e-4) as f32,
                     0.0,
                     rot,
                     cleaned,
                     color,
-                ));
+                    lid,
+                );
             }
         }
         EntityType::Hatch(h) => {
             if h.is_solid || h.pattern.name.eq_ignore_ascii_case("SOLID") {
                 return;
             }
-            let color = resolve_entity_color(doc, &h.common, parent_layer);
-            let dash = resolve_dash_world(doc, &h.common);
+            let color = resolve_entity_color(idx, &h.common, parent_layer, parent_color);
+            let dash = resolve_dash_world(idx, &h.common, parent_layer, parent_dash);
             for path in &h.paths {
                 let mut poly_pts: Vec<[f64; 2]> = Vec::new();
                 for edge in &path.edges {
@@ -978,12 +1175,12 @@ fn collect_entity(
                                 poly_pts.push([l.start.x, l.start.y]);
                             }
                             poly_pts.push([l.end.x, l.end.y]);
-                            push_seg(
-                                space,
+                            out.push_seg(
                                 xf.apply(l.start.x, l.start.y),
                                 xf.apply(l.end.x, l.end.y),
                                 color,
                                 dash,
+                                lid,
                             );
                         }
                         acadrust::entities::BoundaryEdge::CircularArc(arc) => {
@@ -1002,7 +1199,7 @@ fn collect_entity(
                                 let wy = arc.center.y + arc.radius * a.sin();
                                 poly_pts.push([wx, wy]);
                                 let cur = xf.apply(wx, wy);
-                                push_seg(space, prev, cur, color, dash);
+                                out.push_seg(prev, cur, color, dash, lid);
                                 prev = cur;
                             }
                         }
@@ -1012,23 +1209,23 @@ fn collect_entity(
                                     poly_pts.push([v.x, v.y]);
                                 }
                                 for w in poly.vertices.windows(2) {
-                                    push_seg(
-                                        space,
+                                    out.push_seg(
                                         xf.apply(w[0].x, w[0].y),
                                         xf.apply(w[1].x, w[1].y),
                                         color,
                                         dash,
+                                        lid,
                                     );
                                 }
                                 if poly.is_closed {
                                     let f = poly.vertices[0];
                                     let l = poly.vertices[poly.vertices.len() - 1];
-                                    push_seg(
-                                        space,
+                                    out.push_seg(
                                         xf.apply(l.x, l.y),
                                         xf.apply(f.x, f.y),
                                         color,
                                         dash,
+                                        lid,
                                     );
                                 }
                             }
@@ -1037,7 +1234,7 @@ fn collect_entity(
                     }
                 }
                 if poly_pts.len() >= 3 {
-                    emit_hatch_fill(&poly_pts, h, xf, color, space);
+                    emit_hatch_fill(&poly_pts, h, xf, color, lid, out);
                 }
             }
         }
@@ -1057,11 +1254,13 @@ fn collect_entity(
                     })
                     .collect();
                 if pts.len() >= 3 {
-                    space.wipeouts.push(pts);
+                    out.space.wipeouts.push(pts);
                 } else if pts.len() == 2 {
                     let a = pts[0];
                     let b = pts[1];
-                    space.wipeouts.push(vec![a, [b[0], a[1]], b, [a[0], b[1]]]);
+                    out.space
+                        .wipeouts
+                        .push(vec![a, [b[0], a[1]], b, [a[0], b[1]]]);
                 }
             }
         }
@@ -1074,37 +1273,46 @@ fn collect_entity(
                 let p1 = xf.apply(vp.center.x + hw, vp.center.y - hh);
                 let p2 = xf.apply(vp.center.x + hw, vp.center.y + hh);
                 let p3 = xf.apply(vp.center.x - hw, vp.center.y + hh);
-                push_seg(space, p0, p1, color, 0.0);
-                push_seg(space, p1, p2, color, 0.0);
-                push_seg(space, p2, p3, color, 0.0);
-                push_seg(space, p3, p0, color, 0.0);
+                out.push_seg(p0, p1, color, 0.0, lid);
+                out.push_seg(p1, p2, color, 0.0, lid);
+                out.push_seg(p2, p3, color, 0.0, lid);
+                out.push_seg(p3, p0, color, 0.0, lid);
             }
         }
         EntityType::Insert(ins) if depth < 8 => {
-            let ins_layer = effective_layer(&ins.common.layer, parent_layer);
+            let ins_layer = eff_layer;
+            let ins_color = resolve_entity_color(idx, &ins.common, parent_layer, parent_color);
+            let ins_dash = resolve_dash_world(idx, &ins.common, parent_layer, parent_dash);
             for attr in &ins.attributes {
                 if attr.common.invisible || attr.flags.invisible {
                     continue;
                 }
                 let attr_layer = effective_layer(&attr.common.layer, ins_layer);
-                if is_layer_hidden(doc, attr_layer) {
+                if idx
+                    .layer(attr_layer)
+                    .is_some_and(|l| l.flags.off || l.flags.frozen)
+                {
                     continue;
                 }
                 let cleaned = clean_mtext(&attr.value);
                 if !cleaned.is_empty() {
-                    let color = resolve_entity_color(doc, &attr.common, ins_layer);
+                    let color = resolve_entity_color(idx, &attr.common, ins_layer, ins_color);
                     let pos = xf.apply(attr.insertion_point.x, attr.insertion_point.y);
                     let rot = (xf.rot + attr.rotation) as f32;
-                    space.texts.push((
+                    let alid = interner.id(attr_layer);
+                    out.push_text(
                         pos,
                         (attr.height * xf.sy.abs()).max(1e-4) as f32,
                         0.0,
                         rot,
                         cleaned,
                         color,
-                    ));
+                        alid,
+                    );
                 }
             }
+            let bkey = ins.block_name.to_ascii_lowercase();
+            let base = idx.base_points.get(&bkey).copied().unwrap_or([0.0, 0.0]);
             let child = Xform2 {
                 tx: ins.insert_point.x,
                 ty: ins.insert_point.y,
@@ -1112,39 +1320,53 @@ fn collect_entity(
                 sy: ins.y_scale(),
                 rot: ins.rotation,
             };
-            let next_xf = xf.compose(child);
-            let mut had_entities = false;
-            for sub in doc.entities_in_block(&ins.block_name) {
-                had_entities = true;
-                collect_entity(
-                    doc,
-                    xrefs,
-                    sub,
-                    next_xf,
-                    ins_layer,
-                    extra_frozen,
-                    depth + 1,
-                    space,
-                );
-                if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
-                    break;
+            let base_shift = Xform2 {
+                tx: -base[0],
+                ty: -base[1],
+                sx: 1.0,
+                sy: 1.0,
+                rot: 0.0,
+            };
+            let next_xf = xf.compose(child).compose(base_shift);
+            if let Some(subs) = idx.blocks.get(&bkey).filter(|v| !v.is_empty()) {
+                for &sub in subs {
+                    collect_entity(
+                        idx,
+                        xrefs,
+                        sub,
+                        next_xf,
+                        ins_layer,
+                        ins_color,
+                        ins_dash,
+                        depth + 1,
+                        in_xref,
+                        interner,
+                        out,
+                    );
+                    if out.space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
+                        break;
+                    }
                 }
-            }
-            if !had_entities {
-                if let Some(xdoc) = xrefs.get(&ins.block_name.to_ascii_lowercase()) {
-                    for sub in xdoc.entities_in_block("*Model_Space") {
-                        collect_entity(
-                            xdoc,
-                            xrefs,
-                            sub,
-                            next_xf,
-                            ins_layer,
-                            extra_frozen,
-                            depth + 1,
-                            space,
-                        );
-                        if space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
-                            break;
+            } else if !in_xref {
+                if let Some(xidx) = xrefs.get(&bkey) {
+                    if let Some(subs) = xidx.blocks.get("*model_space") {
+                        for &sub in subs {
+                            collect_entity(
+                                xidx,
+                                xrefs,
+                                sub,
+                                next_xf,
+                                ins_layer,
+                                ins_color,
+                                ins_dash,
+                                depth + 1,
+                                true,
+                                interner,
+                                out,
+                            );
+                            if out.space.segments.len() >= MAX_SEGMENTS_PER_SPACE {
+                                break;
+                            }
                         }
                     }
                 }
@@ -1154,17 +1376,25 @@ fn collect_entity(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_bulge_seg(
-    space: &mut CadSpace,
+    out: &mut SpaceBuilder,
     xf: Xform2,
     p0: [f64; 2],
     p1: [f64; 2],
     bulge: f64,
     color: Color32,
     dash: f32,
+    lid: u16,
 ) {
     if bulge.abs() < 1e-4 {
-        push_seg(space, xf.apply(p0[0], p0[1]), xf.apply(p1[0], p1[1]), color, dash);
+        out.push_seg(
+            xf.apply(p0[0], p0[1]),
+            xf.apply(p1[0], p1[1]),
+            color,
+            dash,
+            lid,
+        );
         return;
     }
     let dx = p1[0] - p0[0];
@@ -1177,7 +1407,13 @@ fn emit_bulge_seg(
     let half_theta = theta * 0.5;
     let sin_h = half_theta.sin();
     if sin_h.abs() < 1e-6 {
-        push_seg(space, xf.apply(p0[0], p0[1]), xf.apply(p1[0], p1[1]), color, dash);
+        out.push_seg(
+            xf.apply(p0[0], p0[1]),
+            xf.apply(p1[0], p1[1]),
+            color,
+            dash,
+            lid,
+        );
         return;
     }
     let radius = (chord * 0.5 / sin_h).abs();
@@ -1189,12 +1425,12 @@ fn emit_bulge_seg(
     let cx = mx + ux * sag_offset;
     let cy = my + uy * sag_offset;
     let a0 = (p0[1] - cy).atan2(p0[0] - cx);
-    let steps = ((theta.abs() / TAU) * 20.0).ceil().clamp(4.0, 20.0) as usize;
+    let steps = ((theta.abs() / TAU) * 16.0).ceil().clamp(4.0, 16.0) as usize;
     let mut prev = xf.apply(p0[0], p0[1]);
     for i in 1..=steps {
         let a = a0 + theta * (i as f64 / steps as f64);
         let cur = xf.apply(cx + radius * a.cos(), cy + radius * a.sin());
-        push_seg(space, prev, cur, color, dash);
+        out.push_seg(prev, cur, color, dash, lid);
         prev = cur;
     }
 }
@@ -1204,7 +1440,8 @@ fn emit_hatch_fill(
     h: &acadrust::entities::Hatch,
     xf: Xform2,
     color: Color32,
-    space: &mut CadSpace,
+    lid: u16,
+    out: &mut SpaceBuilder,
 ) {
     let mut angles: Vec<(f64, f64)> = Vec::new();
     for pl in &h.pattern.lines {
@@ -1225,7 +1462,7 @@ fn emit_hatch_fill(
             max_y = max_y.max(y);
         }
         let span = (max_x - min_x).max(max_y - min_y).max(1.0);
-        let step = (span / 16.0).max(h.pattern_scale * 2.0);
+        let step = (span / 14.0).max(h.pattern_scale * 2.0);
         angles.push((h.pattern_angle + std::f64::consts::FRAC_PI_4, step));
         let pname = h.pattern.name.to_ascii_uppercase();
         if pname.contains("NET") || pname.contains("CROSS") || pname.contains("GRID") {
@@ -1248,7 +1485,7 @@ fn emit_hatch_fill(
             ry_max = ry_max.max(ry);
         }
         let span = (ry_max - ry_min).max(1e-3);
-        let step = raw_step.clamp(span / 36.0, span / 4.0);
+        let step = raw_step.clamp(span / 24.0, span / 4.0);
         let mut y = ry_min + step * 0.5;
         let mut xs = Vec::new();
         while y < ry_max {
@@ -1267,7 +1504,13 @@ fn emit_hatch_fill(
                 let wy0 = pair[0] * s + y * c;
                 let wx1 = pair[1] * c - y * s;
                 let wy1 = pair[1] * s + y * c;
-                push_seg(space, xf.apply(wx0, wy0), xf.apply(wx1, wy1), color, 0.0);
+                out.push_seg(
+                    xf.apply(wx0, wy0),
+                    xf.apply(wx1, wy1),
+                    color,
+                    0.0,
+                    lid,
+                );
             }
             y += step;
         }
