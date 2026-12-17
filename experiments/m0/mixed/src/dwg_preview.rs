@@ -30,7 +30,8 @@ pub(super) struct CadSpace {
     pub segments: Vec<([f32; 2], [f32; 2], Color32, f32)>,
     pub chunks: Vec<SegChunk>,
     pub wipeouts: Vec<Vec<[f32; 2]>>,
-    pub texts: Vec<([f32; 2], f32, f32, f32, String, Color32)>,
+    /// (pos, world_height, anchor_0_to_8, rotation_rad, prewrapped_text, color)
+    pub texts: Vec<([f32; 2], f32, u8, f32, String, Color32)>,
     pub min: [f32; 2],
     pub max: [f32; 2],
 }
@@ -204,7 +205,7 @@ impl SpaceBuilder {
         &mut self,
         pos: [f32; 2],
         h: f32,
-        wrap_w: f32,
+        anchor: u8,
         rot: f32,
         text: String,
         color: Color32,
@@ -213,7 +214,7 @@ impl SpaceBuilder {
         if !pos[0].is_finite() || !pos[1].is_finite() {
             return;
         }
-        self.space.texts.push((pos, h, wrap_w, rot, text, color));
+        self.space.texts.push((pos, h, anchor, rot, text, color));
         self.text_layers.push(layer_id);
     }
 
@@ -336,8 +337,6 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
     }
     layouts.sort_by(|a, b| a.1.cmp(&b.1));
 
-    let model_min = model.min;
-    let model_max = model.max;
     for (block_key, label) in layouts {
         let mut builder = SpaceBuilder::new(label, false);
         if let Some(ents) = main_idx.blocks.get(&block_key) {
@@ -368,6 +367,7 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                         && !vp.common.invisible
                         && vp.width > 0.0
                         && vp.height > 0.0
+                        && vp.view_height > 1e-4
                         && !model.segments.is_empty()
                     {
                         let frozen_ids: HashSet<u16> = vp
@@ -381,23 +381,12 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                                     .copied()
                             })
                             .collect();
-                        let (mcx, mcy, scale, twist) = if vp.view_height > 0.0 {
-                            (
-                                vp.view_target.x + vp.view_center.x,
-                                vp.view_target.y + vp.view_center.y,
-                                vp.height / vp.view_height,
-                                vp.twist_angle,
-                            )
-                        } else {
-                            let mw = (model_max[0] - model_min[0]).max(1e-3) as f64;
-                            let mh = (model_max[1] - model_min[1]).max(1e-3) as f64;
-                            (
-                                (model_min[0] + model_max[0]) as f64 * 0.5,
-                                (model_min[1] + model_max[1]) as f64 * 0.5,
-                                ((vp.width * 0.9) / mw).min((vp.height * 0.9) / mh),
-                                0.0,
-                            )
-                        };
+                        let (mcx, mcy, scale, twist) = (
+                            vp.view_target.x + vp.view_center.x,
+                            vp.view_target.y + vp.view_center.y,
+                            vp.height / vp.view_height,
+                            vp.twist_angle,
+                        );
                         let (ts, tc) = twist.sin_cos();
                         let project = |pt: [f32; 2]| -> [f32; 2] {
                             let dx = f64::from(pt[0]) - mcx;
@@ -429,7 +418,7 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                                 builder.push_seg(ca, cb, color, dash * scale as f32, lid);
                             }
                         }
-                        for ((pos, h, wrap_w, rot, text, color), &lid) in
+                        for ((pos, h, anchor, rot, text, color), &lid) in
                             model.texts.iter().zip(&model_text_layers)
                         {
                             if has_frozen && frozen_ids.contains(&lid) {
@@ -444,7 +433,7 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                                 builder.push_text(
                                     pp,
                                     *h * scale as f32,
-                                    *wrap_w * scale as f32,
+                                    *anchor,
                                     *rot + twist as f32,
                                     text.clone(),
                                     *color,
@@ -763,43 +752,104 @@ fn clean_mtext(raw: &str) -> String {
     out.trim().to_owned()
 }
 
+fn prewrap_mtext(text: &str, rect_width: f64, height: f64) -> String {
+    if rect_width <= 1e-4 || height <= 1e-4 {
+        return text.to_owned();
+    }
+    // Average proportional glyph width ~0.62 * height; pre-wrap once so zoom never re-wraps.
+    let max_chars = ((rect_width / (height * 0.62)).floor() as usize).max(4);
+    let mut out = String::with_capacity(text.len() + 16);
+    for (li, line) in text.split('\n').enumerate() {
+        if li > 0 {
+            out.push('\n');
+        }
+        let mut cur_len = 0_usize;
+        for word in line.split_whitespace() {
+            let wlen = word.chars().count();
+            if cur_len > 0 && cur_len + 1 + wlen > max_chars {
+                out.push('\n');
+                cur_len = 0;
+            } else if cur_len > 0 {
+                out.push(' ');
+                cur_len += 1;
+            }
+            out.push_str(word);
+            cur_len += wlen;
+        }
+    }
+    out
+}
+
+/// Exact 2x3 affine matrix: x' = a*x + b*y + tx, y' = c*x + d*y + ty
 #[derive(Clone, Copy)]
 struct Xform2 {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
     tx: f64,
     ty: f64,
-    sx: f64,
-    sy: f64,
-    rot: f64,
 }
 
 impl Xform2 {
     fn identity() -> Self {
         Self {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
             tx: 0.0,
             ty: 0.0,
-            sx: 1.0,
-            sy: 1.0,
-            rot: 0.0,
+        }
+    }
+    fn translate(tx: f64, ty: f64) -> Self {
+        Self {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            tx,
+            ty,
+        }
+    }
+    fn trs(tx: f64, ty: f64, sx: f64, sy: f64, rot: f64) -> Self {
+        let (s, cs) = rot.sin_cos();
+        Self {
+            a: cs * sx,
+            b: -s * sy,
+            c: s * sx,
+            d: cs * sy,
+            tx,
+            ty,
         }
     }
     fn apply(self, x: f64, y: f64) -> [f32; 2] {
-        let sx = x * self.sx;
-        let sy = y * self.sy;
-        let (s, c) = self.rot.sin_cos();
         [
-            (self.tx + sx * c - sy * s) as f32,
-            (self.ty + sx * s + sy * c) as f32,
+            (self.a * x + self.b * y + self.tx) as f32,
+            (self.c * x + self.d * y + self.ty) as f32,
         ]
     }
-    fn compose(self, child: Self) -> Self {
-        let p = self.apply(child.tx, child.ty);
+    fn compose(self, rhs: Self) -> Self {
         Self {
-            tx: f64::from(p[0]),
-            ty: f64::from(p[1]),
-            sx: self.sx * child.sx,
-            sy: self.sy * child.sy,
-            rot: self.rot + child.rot,
+            a: self.a * rhs.a + self.b * rhs.c,
+            b: self.a * rhs.b + self.b * rhs.d,
+            c: self.c * rhs.a + self.d * rhs.c,
+            d: self.c * rhs.b + self.d * rhs.d,
+            tx: self.a * rhs.tx + self.b * rhs.ty + self.tx,
+            ty: self.c * rhs.tx + self.d * rhs.ty + self.ty,
         }
+    }
+    fn scale_x(self) -> f64 {
+        self.a.hypot(self.c)
+    }
+    fn scale_y(self) -> f64 {
+        self.b.hypot(self.d)
+    }
+    fn transform_angle(self, local_rot: f64) -> f32 {
+        let (s, cs) = local_rot.sin_cos();
+        let dx = self.a * cs + self.b * s;
+        let dy = self.c * cs + self.d * s;
+        dy.atan2(dx) as f32
     }
 }
 
@@ -1060,7 +1110,7 @@ fn collect_entity(
                         let uy = dy / len;
                         let px = -uy;
                         let py = ux;
-                        let ah = (leader.text_height.max(1.5) * 0.8 * xf.sx.abs()) as f32;
+                        let ah = (leader.text_height.max(1.5) * 0.8 * xf.scale_x()) as f32;
                         out.push_seg(
                             tip,
                             [
@@ -1089,12 +1139,32 @@ fn collect_entity(
             let cleaned = clean_mtext(&t.value);
             if !cleaned.is_empty() {
                 let color = resolve_entity_color(idx, &t.common, parent_layer, parent_color);
-                let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
-                let rot = (xf.rot + t.rotation) as f32;
+                use acadrust::entities::{TextHorizontalAlignment as H, TextVerticalAlignment as V};
+                let use_align = (t.horizontal_alignment != H::Left
+                    || t.vertical_alignment != V::Baseline)
+                    && (t.alignment_point.x.abs() > 1e-6 || t.alignment_point.y.abs() > 1e-6);
+                let pt = if use_align {
+                    t.alignment_point
+                } else {
+                    t.insertion_point
+                };
+                let h_idx: u8 = match t.horizontal_alignment {
+                    H::Center | H::Middle => 1,
+                    H::Right => 2,
+                    _ => 0,
+                };
+                let v_idx: u8 = match t.vertical_alignment {
+                    V::Top => 0,
+                    V::Middle => 1,
+                    _ => 2,
+                };
+                let anchor = v_idx * 3 + h_idx;
+                let pos = xf.apply(pt.x, pt.y);
+                let rot = xf.transform_angle(t.rotation);
                 out.push_text(
                     pos,
-                    (t.height * xf.sy.abs()).max(1e-4) as f32,
-                    0.0,
+                    (t.height * xf.scale_y()).max(1e-4) as f32,
+                    anchor,
                     rot,
                     cleaned,
                     color,
@@ -1106,15 +1176,27 @@ fn collect_entity(
             let cleaned = clean_mtext(&t.value);
             if !cleaned.is_empty() {
                 let color = resolve_entity_color(idx, &t.common, parent_layer, parent_color);
+                let wrapped = prewrap_mtext(&cleaned, t.rectangle_width, t.height);
+                use acadrust::entities::AttachmentPoint as AP;
+                let anchor: u8 = match t.attachment_point {
+                    AP::TopLeft => 0,
+                    AP::TopCenter => 1,
+                    AP::TopRight => 2,
+                    AP::MiddleLeft => 3,
+                    AP::MiddleCenter => 4,
+                    AP::MiddleRight => 5,
+                    AP::BottomLeft => 6,
+                    AP::BottomCenter => 7,
+                    AP::BottomRight => 8,
+                };
                 let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
-                let wrap_w = (t.rectangle_width * xf.sx.abs()).max(0.0) as f32;
-                let rot = (xf.rot + t.rotation) as f32;
+                let rot = xf.transform_angle(t.rotation);
                 out.push_text(
                     pos,
-                    (t.height * xf.sy.abs()).max(1e-4) as f32,
-                    wrap_w,
+                    (t.height * xf.scale_y()).max(1e-4) as f32,
+                    anchor,
                     rot,
-                    cleaned,
+                    wrapped,
                     color,
                     lid,
                 );
@@ -1128,11 +1210,11 @@ fn collect_entity(
             if !cleaned.is_empty() {
                 let color = resolve_entity_color(idx, &attr.common, parent_layer, parent_color);
                 let pos = xf.apply(attr.insertion_point.x, attr.insertion_point.y);
-                let rot = (xf.rot + attr.rotation) as f32;
+                let rot = xf.transform_angle(attr.rotation);
                 out.push_text(
                     pos,
-                    (attr.height * xf.sy.abs()).max(1e-4) as f32,
-                    0.0,
+                    (attr.height * xf.scale_y()).max(1e-4) as f32,
+                    6,
                     rot,
                     cleaned,
                     color,
@@ -1148,11 +1230,11 @@ fn collect_entity(
             if !cleaned.is_empty() {
                 let color = resolve_entity_color(idx, &attdef.common, parent_layer, parent_color);
                 let pos = xf.apply(attdef.insertion_point.x, attdef.insertion_point.y);
-                let rot = (xf.rot + attdef.rotation) as f32;
+                let rot = xf.transform_angle(attdef.rotation);
                 out.push_text(
                     pos,
-                    (attdef.height * xf.sy.abs()).max(1e-4) as f32,
-                    0.0,
+                    (attdef.height * xf.scale_y()).max(1e-4) as f32,
+                    6,
                     rot,
                     cleaned,
                     color,
@@ -1298,12 +1380,12 @@ fn collect_entity(
                 if !cleaned.is_empty() {
                     let color = resolve_entity_color(idx, &attr.common, ins_layer, ins_color);
                     let pos = xf.apply(attr.insertion_point.x, attr.insertion_point.y);
-                    let rot = (xf.rot + attr.rotation) as f32;
+                    let rot = xf.transform_angle(attr.rotation);
                     let alid = interner.id(attr_layer);
                     out.push_text(
                         pos,
-                        (attr.height * xf.sy.abs()).max(1e-4) as f32,
-                        0.0,
+                        (attr.height * xf.scale_y()).max(1e-4) as f32,
+                        6,
                         rot,
                         cleaned,
                         color,
@@ -1313,20 +1395,14 @@ fn collect_entity(
             }
             let bkey = ins.block_name.to_ascii_lowercase();
             let base = idx.base_points.get(&bkey).copied().unwrap_or([0.0, 0.0]);
-            let child = Xform2 {
-                tx: ins.insert_point.x,
-                ty: ins.insert_point.y,
-                sx: ins.x_scale(),
-                sy: ins.y_scale(),
-                rot: ins.rotation,
-            };
-            let base_shift = Xform2 {
-                tx: -base[0],
-                ty: -base[1],
-                sx: 1.0,
-                sy: 1.0,
-                rot: 0.0,
-            };
+            let child = Xform2::trs(
+                ins.insert_point.x,
+                ins.insert_point.y,
+                ins.x_scale(),
+                ins.y_scale(),
+                ins.rotation,
+            );
+            let base_shift = Xform2::translate(-base[0], -base[1]);
             let next_xf = xf.compose(child).compose(base_shift);
             if let Some(subs) = idx.blocks.get(&bkey).filter(|v| !v.is_empty()) {
                 for &sub in subs {

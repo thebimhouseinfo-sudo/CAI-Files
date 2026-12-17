@@ -3185,8 +3185,11 @@ impl Shell {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    let doc_width = (ui.available_width() - 32.0).min(780.0).max(240.0);
+                let avail_w = ui.available_width();
+                let doc_width = (avail_w - 32.0).min(800.0).max(240.0);
+                let side_pad = ((avail_w - doc_width - 72.0) * 0.5).max(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(side_pad);
                     egui::Frame::new()
                         .fill(paper_bg)
                         .stroke(egui::Stroke::new(1.0, paper_border))
@@ -3194,6 +3197,7 @@ impl Shell {
                         .inner_margin(egui::Margin::symmetric(36, 28))
                         .show(ui, |ui| {
                             ui.set_width(doc_width);
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                             if let Some(matches) = matching {
                                 for &idx in matches {
                                     let paragraph = &session.document.paragraphs[idx];
@@ -3325,62 +3329,81 @@ impl Shell {
                                                 vec![(usable / cols as f32).max(32.0); cols]
                                             };
                                             ui.add_space(6.0 * zoom);
+                                            let cell_font =
+                                                egui::FontId::proportional(12.0 * zoom);
                                             for (r_idx, r) in rows.iter().enumerate() {
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing =
-                                                        egui::vec2(0.0, 0.0);
-                                                    let mut col_cursor = 0_usize;
-                                                    for cell in r {
-                                                        let span = cell.span.max(1);
-                                                        let cw: f32 = (col_cursor
-                                                            ..(col_cursor + span).min(widths.len()))
-                                                            .map(|ci| widths[ci])
-                                                            .sum::<f32>()
-                                                            .max(24.0);
-                                                        col_cursor += span;
-                                                        let bg = if let Some([cr, cg, cb]) =
-                                                            cell.fill
-                                                        {
-                                                            Color32::from_rgb(cr, cg, cb)
-                                                        } else if r_idx == 0 {
-                                                            table_header_bg
-                                                        } else {
-                                                            paper_bg
-                                                        };
-                                                        egui::Frame::new()
-                                                            .fill(bg)
-                                                            .stroke(egui::Stroke::new(
-                                                                1.0,
-                                                                paper_border,
-                                                            ))
-                                                            .inner_margin(egui::Margin::symmetric(
-                                                                6, 4,
-                                                            ))
-                                                            .show(ui, |ui| {
-                                                                ui.set_min_width(cw);
-                                                                ui.set_max_width(cw);
-                                                                let mut rt = egui::RichText::new(
-                                                                    &cell.text,
-                                                                )
-                                                                .size(12.0 * zoom)
-                                                                .color(paper_ink);
-                                                                if r_idx == 0 {
-                                                                    rt = rt.strong();
-                                                                }
-                                                                ui.add(
-                                                                    egui::Label::new(rt)
-                                                                        .wrap()
-                                                                        .selectable(true),
-                                                                );
-                                                            });
-                                                    }
-                                                });
+                                                let mut col_cursor = 0_usize;
+                                                let mut measured = Vec::with_capacity(r.len());
+                                                let mut row_h = (22.0 * zoom).max(18.0);
+                                                for cell in r {
+                                                    let span = cell.span.max(1);
+                                                    let cw: f32 = (col_cursor
+                                                        ..(col_cursor + span).min(widths.len()))
+                                                        .map(|ci| widths[ci])
+                                                        .sum::<f32>()
+                                                        .max(24.0);
+                                                    col_cursor += span;
+                                                    let bg = if let Some([cr, cg, cb]) = cell.fill {
+                                                        Color32::from_rgb(cr, cg, cb)
+                                                    } else if r_idx == 0 {
+                                                        table_header_bg
+                                                    } else {
+                                                        paper_bg
+                                                    };
+                                                    let luma = 0.299 * f32::from(bg.r())
+                                                        + 0.587 * f32::from(bg.g())
+                                                        + 0.114 * f32::from(bg.b());
+                                                    let fg = if luma < 125.0 {
+                                                        Color32::WHITE
+                                                    } else {
+                                                        paper_ink
+                                                    };
+                                                    let galley = ui.painter().layout(
+                                                        cell.text.clone(),
+                                                        cell_font.clone(),
+                                                        fg,
+                                                        (cw - 12.0).max(12.0),
+                                                    );
+                                                    row_h = row_h.max(galley.size().y + 10.0);
+                                                    measured.push((cw, bg, fg, galley));
+                                                }
+                                                let total_w: f32 =
+                                                    measured.iter().map(|(w, ..)| *w).sum();
+                                                let (row_rect, _) = ui.allocate_exact_size(
+                                                    egui::vec2(total_w, row_h),
+                                                    egui::Sense::hover(),
+                                                );
+                                                let mut x = row_rect.left();
+                                                let painter = ui.painter();
+                                                for (cw, bg, fg, galley) in measured {
+                                                    let cell_rect = egui::Rect::from_min_size(
+                                                        egui::pos2(x, row_rect.top()),
+                                                        egui::vec2(cw, row_h),
+                                                    );
+                                                    painter.rect_filled(cell_rect, 0.0, bg);
+                                                    painter.rect_stroke(
+                                                        cell_rect,
+                                                        0.0,
+                                                        egui::Stroke::new(1.0, paper_border),
+                                                        egui::StrokeKind::Inside,
+                                                    );
+                                                    painter
+                                                        .with_clip_rect(cell_rect.shrink(4.0))
+                                                        .galley(
+                                                            cell_rect.left_top()
+                                                                + egui::vec2(6.0, 5.0),
+                                                            galley,
+                                                            fg,
+                                                        );
+                                                    x += cw;
+                                                }
                                             }
                                             ui.add_space(8.0 * zoom);
                                         }
                                     }
                                 }
                             }
+                            });
                         });
                 });
             });
@@ -3566,7 +3589,7 @@ impl Shell {
                 ));
             }
         }
-        for (pos, h, wrap_w, rot, text, color) in &space.texts {
+        for (pos, h, anchor, rot, text, color) in &space.texts {
             let px_h = *h * scale;
             if px_h < 1.5 {
                 continue;
@@ -3578,16 +3601,23 @@ impl Shell {
             }
             let c = map_color(*color);
             let font = egui::FontId::proportional(px_h);
-            let (galley, draw_pos) = if *wrap_w > 0.0 {
-                let wrap_px = (*wrap_w * scale).max(1.0);
-                (painter.layout(text.clone(), font, c, wrap_px), sp)
-            } else {
-                let g = painter.layout_no_wrap(text.clone(), font, c);
-                let gh = g.size().y;
-                let (s, cs) = (-*rot).sin_cos();
-                let anchor = egui::pos2(sp.x + gh * s, sp.y - gh * cs);
-                (g, anchor)
+            let galley = painter.layout_no_wrap(text.clone(), font, c);
+            let sz = galley.size();
+            let ax = match anchor % 3 {
+                1 => sz.x * 0.5,
+                2 => sz.x,
+                _ => 0.0,
             };
+            let ay = match anchor / 3 {
+                1 => sz.y * 0.5,
+                2 => sz.y,
+                _ => 0.0,
+            };
+            let (s, cs) = (-*rot).sin_cos();
+            let draw_pos = egui::pos2(
+                sp.x - (ax * cs - ay * s),
+                sp.y - (ax * s + ay * cs),
+            );
             painter.add(egui::epaint::TextShape::new(draw_pos, galley, c).with_angle(-*rot));
         }
 

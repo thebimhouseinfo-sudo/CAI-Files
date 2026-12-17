@@ -1607,26 +1607,47 @@ impl Probe {
             }
             if !view.grid_lines.is_empty() {
                 let painter = ui.painter().with_clip_rect(rect);
-                let project = |p: [f32; 3]| -> Option<egui::Pos2> {
-                    let px = cull_camera.pixel_at_position(td::vec3(p[0], p[1], p[2]));
+                let cam_pos = *cull_camera.position();
+                let cam_dir = (*cull_camera.target() - cam_pos).normalize();
+                let near_z = 0.2_f32;
+                let project = |p: td::Vec3| -> Option<egui::Pos2> {
+                    let px = cull_camera.pixel_at_position(p);
                     let pt = egui::pos2(
                         rect.left() + px.x / pixels_per_point,
                         rect.bottom() - px.y / pixels_per_point,
                     );
-                    (pt.x.is_finite() && pt.y.is_finite()).then_some(pt)
+                    (pt.x.is_finite()
+                        && pt.y.is_finite()
+                        && pt.x.abs() < 50_000.0
+                        && pt.y.abs() < 50_000.0)
+                        .then_some(pt)
                 };
                 let grid_stroke =
-                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(110, 170, 225, 130));
+                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(110, 170, 225, 115));
                 for gl in &view.grid_lines {
-                    if let (Some(a), Some(b)) = (project(gl.start), project(gl.end)) {
-                        painter.add(egui::Shape::dashed_line(&[a, b], grid_stroke, 8.0, 5.0));
-                        if !gl.tag.is_empty() && rect.contains(b) {
+                    let mut p0 = td::vec3(gl.start[0], gl.start[1], gl.start[2]);
+                    let mut p1 = td::vec3(gl.end[0], gl.end[1], gl.end[2]);
+                    let d0 = (p0 - cam_pos).dot(cam_dir);
+                    let d1 = (p1 - cam_pos).dot(cam_dir);
+                    if d0 < near_z && d1 < near_z {
+                        continue;
+                    }
+                    if d0 < near_z {
+                        let t = (near_z - d0) / (d1 - d0).max(1e-6);
+                        p0 = p0 + (p1 - p0) * t;
+                    } else if d1 < near_z {
+                        let t = (near_z - d1) / (d0 - d1).max(1e-6);
+                        p1 = p1 + (p0 - p1) * t;
+                    }
+                    if let (Some(a), Some(b)) = (project(p0), project(p1)) {
+                        painter.line_segment([a, b], grid_stroke);
+                        if d1 >= near_z && !gl.tag.is_empty() && rect.contains(b) {
                             painter.circle_filled(
                                 b,
-                                9.0,
+                                8.5,
                                 egui::Color32::from_rgba_unmultiplied(30, 40, 54, 210),
                             );
-                            painter.circle_stroke(b, 9.0, grid_stroke);
+                            painter.circle_stroke(b, 8.5, grid_stroke);
                             painter.text(
                                 b,
                                 egui::Align2::CENTER_CENTER,
