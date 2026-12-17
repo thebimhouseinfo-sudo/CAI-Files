@@ -60,16 +60,12 @@ fn panel_header(ui: &mut egui::Ui, title: &str, p: super::theme::Palette) -> boo
 
 fn ribbon_group(
     ui: &mut egui::Ui,
-    title: &str,
-    p: super::theme::Palette,
+    _title: &str,
+    _p: super::theme::Palette,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
-    ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            add_contents(ui);
-        });
-        ui.add_space(2.0);
-        ui.label(RichText::new(title).size(9.5).color(p.secondary));
+    ui.horizontal(|ui| {
+        add_contents(ui);
     });
     ui.separator();
 }
@@ -79,9 +75,6 @@ enum Glyph {
     Explorer,
     Favorites,
     Inspector,
-    Single,
-    Vertical,
-    Horizontal,
     Home,
     Close,
     Drive,
@@ -99,6 +92,7 @@ enum Glyph {
     RotateLeft,
     RotateRight,
     FitWidth,
+    Copy,
 }
 
 fn icon_button(
@@ -308,6 +302,17 @@ fn icon_button(
                 line(at(6.0, 0.0), at(3.0, -3.0));
                 line(at(6.0, 0.0), at(3.0, 3.0));
             }
+            Glyph::Copy => {
+                paint.rect_stroke(
+                    egui::Rect::from_center_size(at(1.5, 1.5), egui::vec2(8.0, 10.0)),
+                    1.0,
+                    s,
+                    egui::StrokeKind::Inside,
+                );
+                line(at(-5.0, -6.0), at(2.0, -6.0));
+                line(at(-5.0, -6.0), at(-5.0, 3.0));
+                line(at(-5.0, 3.0), at(-3.0, 3.0));
+            }
             _ => {
                 paint.rect_stroke(
                     egui::Rect::from_center_size(c, egui::vec2(15.0, 12.0)),
@@ -318,12 +323,6 @@ fn icon_button(
                 match glyph {
                     Glyph::Inspector => {
                         line(at(2.0, -5.5), at(2.0, 5.5));
-                    }
-                    Glyph::Vertical => {
-                        line(at(0.0, -5.5), at(0.0, 5.5));
-                    }
-                    Glyph::Horizontal => {
-                        line(at(-7.0, 0.0), at(7.0, 0.0));
                     }
                     Glyph::Home => {
                         line(at(-7.0, -1.0), at(0.0, -7.0));
@@ -385,7 +384,6 @@ pub(super) struct Shell {
     pending_copy: Option<PendingCopy>,
     pending_delete: Option<PendingDelete>,
     operation_notice: Option<String>,
-    view_ribbon: bool,
     ribbon: bool,
     pub(super) full: bool,
     properties: bool,
@@ -1016,7 +1014,6 @@ impl Shell {
             pending_copy: None,
             pending_delete: None,
             operation_notice: None,
-            view_ribbon: false,
             ribbon: true,
             full: false,
             properties: false,
@@ -3112,6 +3109,101 @@ impl Shell {
             }
         });
     }
+    fn docx_ribbon_controls(&mut self, ui: &mut egui::Ui, index: usize) {
+        let p = self.theme.palette();
+        let Some(DocumentBody::Docx(session)) = self
+            .documents
+            .get_mut(&index)
+            .map(|document| &mut document.body)
+        else {
+            return;
+        };
+        let search = ui.add(
+            egui::TextEdit::singleline(&mut session.search)
+                .hint_text("Find in document...")
+                .desired_width(180.0),
+        );
+        if search.changed() {
+            let query = session.search.trim().to_lowercase();
+            session.matching_paragraphs = if query.is_empty() {
+                None
+            } else {
+                Some(
+                    session
+                        .document
+                        .paragraphs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, paragraph)| paragraph.to_lowercase().contains(&query))
+                        .map(|(idx, _)| idx)
+                        .collect(),
+                )
+            };
+        }
+        if !session.search.is_empty()
+            && icon_button(
+                ui,
+                Glyph::Close,
+                "Clear search",
+                false,
+                egui::vec2(22.0, 22.0),
+                p.selected,
+                p.tab_indicator,
+            )
+            .clicked()
+        {
+            session.search.clear();
+            session.matching_paragraphs = None;
+        }
+        ui.separator();
+        if icon_button(
+            ui,
+            Glyph::ZoomOut,
+            "Zoom out",
+            false,
+            egui::vec2(24.0, 22.0),
+            p.selected,
+            p.tab_indicator,
+        )
+        .clicked()
+        {
+            session.zoom = (session.zoom / 1.1).clamp(0.7, 1.8);
+        }
+        if ui
+            .small_button(format!("{:.0}%", session.zoom * 100.0))
+            .on_hover_text("Reset zoom to 100%")
+            .clicked()
+        {
+            session.zoom = 1.0;
+        }
+        if icon_button(
+            ui,
+            Glyph::ZoomIn,
+            "Zoom in",
+            false,
+            egui::vec2(24.0, 22.0),
+            p.selected,
+            p.tab_indicator,
+        )
+        .clicked()
+        {
+            session.zoom = (session.zoom * 1.1).clamp(0.7, 1.8);
+        }
+        ui.separator();
+        if icon_button(
+            ui,
+            Glyph::Copy,
+            "Copy all text",
+            false,
+            egui::vec2(24.0, 22.0),
+            p.selected,
+            p.tab_indicator,
+        )
+        .clicked()
+        {
+            ui.ctx().copy_text(session.document.paragraphs.join("\n"));
+        }
+    }
     pub(super) fn docx_pane(&mut self, ui: &mut egui::Ui, index: usize) -> bool {
         const ROW_HEIGHT: f32 = 28.0;
         let Some(DocumentBody::Docx(session)) = self
@@ -3122,53 +3214,6 @@ impl Shell {
             return false;
         };
         let mut interacted = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Find");
-            let search =
-                ui.add(egui::TextEdit::singleline(&mut session.search).desired_width(220.0));
-            if search.clicked() || search.has_focus() {
-                interacted = true;
-            }
-            if search.changed() {
-                let query = session.search.trim().to_lowercase();
-                session.matching_paragraphs = if query.is_empty() {
-                    None
-                } else {
-                    Some(
-                        session
-                            .document
-                            .paragraphs
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, paragraph)| paragraph.to_lowercase().contains(&query))
-                            .map(|(index, _)| index)
-                            .collect(),
-                    )
-                };
-                interacted = true;
-            }
-            if ui.button("Clear").clicked() {
-                session.search.clear();
-                session.matching_paragraphs = None;
-                interacted = true;
-            }
-            if ui.small_button("−").clicked() {
-                session.zoom = (session.zoom / 1.1).clamp(0.7, 1.8);
-                interacted = true;
-            }
-            ui.label(format!("{:.0}%", session.zoom * 100.0));
-            if ui.small_button("+").clicked() {
-                session.zoom = (session.zoom * 1.1).clamp(0.7, 1.8);
-                interacted = true;
-            }
-            if ui.button("Copy all text").clicked() {
-                ui.ctx().copy_text(session.document.paragraphs.join("\n"));
-                interacted = true;
-            }
-        });
-        ui.weak(
-            "DOCX text-only preview; page layout, images, and embedded objects are not rendered.",
-        );
         if session.document.clipped {
             ui.weak("Preview truncated at the safe text limit.");
         }
@@ -5315,6 +5360,17 @@ impl Probe {
                         ui.checkbox(&mut self.shell.ribbon, "Ribbon");
                         ui.checkbox(&mut self.shell.full, "Full screen");
                         ui.separator();
+                        for (i, label) in [
+                            (0, "Single View"),
+                            (1, "Tile Vertical"),
+                            (2, "Tile Horizontal"),
+                        ] {
+                            if ui.selectable_label(self.mode == i, label).clicked() {
+                                self.mode = i;
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
                         for (mode, label) in
                             [(Mode::Dark, "Dark theme"), (Mode::Light, "Light theme")]
                         {
@@ -5341,84 +5397,28 @@ impl Probe {
                 .resizable(false)
                 .frame(egui::Frame::new().fill(p.ribbon))
                 .show(ui, |ui| {
-                    let tab_bar = egui::Frame::new()
-                        .fill(p.menu)
-                        .inner_margin(egui::Margin::symmetric(8, 3))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                if self.shell.full && ui.button("Exit full screen (F11)").clicked() {
-                                    self.shell.full = false;
-                                }
-                                let label = if self.shell.tabs.is_empty() {
-                                    "Document"
-                                } else {
-                                    self.shell.kind(self.active)
-                                };
-                                let doc_tab = ui.selectable_label(!self.shell.view_ribbon, label);
-                                if doc_tab.clicked() {
-                                    self.shell.view_ribbon = false;
-                                }
-                                let view_tab = ui.selectable_label(self.shell.view_ribbon, "View");
-                                if view_tab.clicked() {
-                                    self.shell.view_ribbon = true;
-                                }
-                                let active_rect = if self.shell.view_ribbon {
-                                    view_tab.rect
-                                } else {
-                                    doc_tab.rect
-                                };
-                                ui.painter().line_segment(
-                                    [active_rect.left_bottom(), active_rect.right_bottom()],
-                                    egui::Stroke::new(2.0, p.tab_indicator),
-                                );
-                            });
-                        });
-                    let tb_rect = tab_bar.response.rect;
-                    ui.painter().line_segment(
-                        [tb_rect.left_bottom(), tb_rect.right_bottom()],
-                        egui::Stroke::new(1.0, p.border),
-                    );
                     let body = egui::Frame::new()
                         .fill(p.ribbon)
-                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(ui, |ui| {
-                            ui.set_min_height(46.0);
+                            ui.set_min_height(26.0);
                             ui.horizontal(|ui| {
-                                if self.shell.view_ribbon {
-                                    ribbon_group(ui, "LAYOUT", p, |ui| {
-                                        for (i, (glyph, label)) in [
-                                            (Glyph::Single, "Single View"),
-                                            (Glyph::Vertical, "Tile Vertical"),
-                                            (Glyph::Horizontal, "Tile Horizontal"),
-                                        ]
-                                        .into_iter()
-                                        .enumerate()
-                                        {
-                                            if icon_button(
-                                                ui,
-                                                glyph,
-                                                label,
-                                                self.mode == i,
-                                                egui::vec2(26.0, 24.0),
-                                                p.selected,
-                                                p.tab_indicator,
-                                            )
-                                            .clicked()
-                                            {
-                                                self.mode = i;
-                                            }
-                                        }
-                                    });
-                                    if self.raster_descriptor(self.active).is_some() {
-                                        ui.separator();
-                                        self.shell.zoom_controls(ui, self.active);
-                                        if self.shell.pdf_page(self.active).is_some() {
-                                            self.shell.pdf_navigation(ui, self.active);
-                                        }
-                                    }
-                                } else if self.shell.tabs.is_empty() {
+                                if self.shell.tabs.is_empty() {
                                     ui.weak("Select a document in Explorer to view tools");
                                 } else {
+                                    let icon_path =
+                                        self.shell.document_path(self.active).unwrap_or_else(
+                                            || match self.active {
+                                                0 => Path::new("document.pdf"),
+                                                1 => Path::new("sheet.xlsx"),
+                                                2 => Path::new("model.ifc"),
+                                                _ => Path::new("file"),
+                                            },
+                                        );
+                                    let kind_label = self.shell.kind(self.active);
+                                    draw_file_type_icon(ui, icon_path, p.secondary)
+                                        .on_hover_text(kind_label);
+                                    ui.separator();
                                     match self.active {
                                         0 => {
                                             self.shell.zoom_controls(ui, self.active);
@@ -5627,7 +5627,7 @@ impl Probe {
                                             });
                                         }
                                         _ if self.shell.has_docx(self.active) => {
-                                            ui.label("DOCX text preview • Read only");
+                                            self.shell.docx_ribbon_controls(ui, self.active);
                                         }
                                         _ if self.shell.raster(self.active).is_some() => {
                                             self.shell.zoom_controls(ui, self.active);
@@ -5648,12 +5648,6 @@ impl Probe {
                                                     self.shell.left_pan = false;
                                                 }
                                             }
-                                        }
-                                        _ if self.shell.has_workbook(self.active) => {
-                                            ui.label("Workbook • Read only");
-                                        }
-                                        _ if self.shell.has_docx(self.active) => {
-                                            ui.label("DOCX text-only • Read only");
                                         }
                                         _ => {
                                             ui.label("UTF-8 text • Read only");
@@ -6775,8 +6769,8 @@ fn classify_file(path: &Path) -> FileCategory {
     }
 }
 
-fn draw_file_type_icon(ui: &mut egui::Ui, path: &Path, neutral: Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+fn draw_file_type_icon(ui: &mut egui::Ui, path: &Path, neutral: Color32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
     let p = ui.painter();
     let c = rect.center();
     let at = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
@@ -6907,6 +6901,7 @@ fn draw_file_type_icon(ui: &mut egui::Ui, path: &Path, neutral: Color32) {
             );
         }
     }
+    response
 }
 
 fn standard_user_folders() -> Vec<(String, PathBuf)> {
