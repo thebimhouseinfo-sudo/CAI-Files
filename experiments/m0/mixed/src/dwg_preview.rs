@@ -381,19 +381,17 @@ pub(super) fn load(path: &Path) -> Result<CadDrawing, String> {
                                     .copied()
                             })
                             .collect();
-                        let (mcx, mcy, scale, twist) = (
-                            vp.view_target.x + vp.view_center.x,
-                            vp.view_target.y + vp.view_center.y,
-                            vp.height / vp.view_height,
-                            vp.twist_angle,
-                        );
+                        let scale = vp.height / vp.view_height;
+                        let twist = vp.twist_angle;
                         let (ts, tc) = twist.sin_cos();
                         let project = |pt: [f32; 2]| -> [f32; 2] {
-                            let dx = f64::from(pt[0]) - mcx;
-                            let dy = f64::from(pt[1]) - mcy;
+                            let dx = f64::from(pt[0]) - vp.view_target.x;
+                            let dy = f64::from(pt[1]) - vp.view_target.y;
+                            let rx = dx * tc - dy * ts - vp.view_center.x;
+                            let ry = dx * ts + dy * tc - vp.view_center.y;
                             [
-                                (vp.center.x + (dx * tc - dy * ts) * scale) as f32,
-                                (vp.center.y + (dx * ts + dy * tc) * scale) as f32,
+                                (vp.center.x + rx * scale) as f32,
+                                (vp.center.y + ry * scale) as f32,
                             ]
                         };
                         let min_x = (vp.center.x - vp.width * 0.5) as f32;
@@ -853,6 +851,44 @@ impl Xform2 {
     }
 }
 
+/// AutoCAD Arbitrary Axis Algorithm: maps 2D OCS (x, y) into WCS (x, y) for entities with normal != (0, 0, 1).
+fn ocs_xform(n: acadrust::Vector3) -> Xform2 {
+    if n.z > 0.999 && n.x.abs() < 1e-4 && n.y.abs() < 1e-4 {
+        return Xform2::identity();
+    }
+    let len = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
+    if len < 1e-9 {
+        return Xform2::identity();
+    }
+    let az = [n.x / len, n.y / len, n.z / len];
+    let ax_raw = if az[0].abs() < (1.0 / 64.0) && az[1].abs() < (1.0 / 64.0) {
+        // cross((0, 1, 0), az)
+        [az[2], 0.0, -az[0]]
+    } else {
+        // cross((0, 0, 1), az)
+        [-az[1], az[0], 0.0]
+    };
+    let ax_len = (ax_raw[0] * ax_raw[0] + ax_raw[1] * ax_raw[1] + ax_raw[2] * ax_raw[2]).sqrt();
+    if ax_len < 1e-9 {
+        return Xform2::identity();
+    }
+    let ax = [ax_raw[0] / ax_len, ax_raw[1] / ax_len, ax_raw[2] / ax_len];
+    // ay = cross(az, ax)
+    let ay = [
+        az[1] * ax[2] - az[2] * ax[1],
+        az[2] * ax[0] - az[0] * ax[2],
+        az[0] * ax[1] - az[1] * ax[0],
+    ];
+    Xform2 {
+        a: ax[0],
+        b: ay[0],
+        c: ax[1],
+        d: ay[1],
+        tx: 0.0,
+        ty: 0.0,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_entity(
     idx: &DocIndex<'_>,
@@ -903,11 +939,12 @@ fn collect_entity(
         EntityType::Circle(c) => {
             let color = resolve_entity_color(idx, &c.common, parent_layer, parent_color);
             let dash = resolve_dash_world(idx, &c.common, parent_layer, parent_dash);
+            let ex = xf.compose(ocs_xform(c.normal));
             let steps = 20;
-            let mut prev = xf.apply(c.center.x + c.radius, c.center.y);
+            let mut prev = ex.apply(c.center.x + c.radius, c.center.y);
             for i in 1..=steps {
                 let a = (i as f64 / steps as f64) * TAU;
-                let cur = xf.apply(c.center.x + c.radius * a.cos(), c.center.y + c.radius * a.sin());
+                let cur = ex.apply(c.center.x + c.radius * a.cos(), c.center.y + c.radius * a.sin());
                 out.push_seg(prev, cur, color, dash, lid);
                 prev = cur;
             }
@@ -915,18 +952,19 @@ fn collect_entity(
         EntityType::Arc(arc) => {
             let color = resolve_entity_color(idx, &arc.common, parent_layer, parent_color);
             let dash = resolve_dash_world(idx, &arc.common, parent_layer, parent_dash);
+            let ex = xf.compose(ocs_xform(arc.normal));
             let mut sweep = arc.end_angle - arc.start_angle;
             if sweep <= 0.0 {
                 sweep += TAU;
             }
             let steps = ((sweep / TAU) * 24.0).ceil().clamp(6.0, 24.0) as usize;
-            let mut prev = xf.apply(
+            let mut prev = ex.apply(
                 arc.center.x + arc.radius * arc.start_angle.cos(),
                 arc.center.y + arc.radius * arc.start_angle.sin(),
             );
             for i in 1..=steps {
                 let a = arc.start_angle + sweep * (i as f64 / steps as f64);
-                let cur = xf.apply(
+                let cur = ex.apply(
                     arc.center.x + arc.radius * a.cos(),
                     arc.center.y + arc.radius * a.sin(),
                 );
@@ -940,10 +978,11 @@ fn collect_entity(
             if pl.vertices.len() < 2 {
                 return;
             }
+            let ex = xf.compose(ocs_xform(pl.normal));
             for w in pl.vertices.windows(2) {
                 emit_bulge_seg(
                     out,
-                    xf,
+                    ex,
                     [w[0].location.x, w[0].location.y],
                     [w[1].location.x, w[1].location.y],
                     w[0].bulge,
@@ -957,7 +996,7 @@ fn collect_entity(
                 let last = &pl.vertices[pl.vertices.len() - 1];
                 emit_bulge_seg(
                     out,
-                    xf,
+                    ex,
                     [last.location.x, last.location.y],
                     [first.location.x, first.location.y],
                     last.bulge,
@@ -1139,6 +1178,7 @@ fn collect_entity(
             let cleaned = clean_mtext(&t.value);
             if !cleaned.is_empty() {
                 let color = resolve_entity_color(idx, &t.common, parent_layer, parent_color);
+                let ex = xf.compose(ocs_xform(t.normal));
                 use acadrust::entities::{TextHorizontalAlignment as H, TextVerticalAlignment as V};
                 let pt = if t.horizontal_alignment != H::Left
                     || t.vertical_alignment != V::Baseline
@@ -1160,11 +1200,11 @@ fn collect_entity(
                     _ => 2,
                 };
                 let anchor = v_idx * 3 + h_idx;
-                let pos = xf.apply(pt.x, pt.y);
-                let rot = xf.transform_angle(t.rotation);
+                let pos = ex.apply(pt.x, pt.y);
+                let rot = ex.transform_angle(t.rotation);
                 out.push_text(
                     pos,
-                    (t.height * xf.scale_y()).max(1e-4) as f32,
+                    (t.height * ex.scale_y()).max(1e-4) as f32,
                     anchor,
                     rot,
                     cleaned,
@@ -1179,28 +1219,46 @@ fn collect_entity(
                 let color = resolve_entity_color(idx, &t.common, parent_layer, parent_color);
                 let wrapped = prewrap_mtext(&cleaned, t.rectangle_width, t.height);
                 use acadrust::entities::AttachmentPoint as AP;
-                let anchor: u8 = match t.attachment_point {
-                    AP::TopLeft => 0,
-                    AP::TopCenter => 1,
-                    AP::TopRight => 2,
-                    AP::MiddleLeft => 3,
-                    AP::MiddleCenter => 4,
-                    AP::MiddleRight => 5,
-                    AP::BottomLeft => 6,
-                    AP::BottomCenter => 7,
-                    AP::BottomRight => 8,
+                let (h_idx, v_idx): (u8, u8) = match t.attachment_point {
+                    AP::TopLeft => (0, 0),
+                    AP::TopCenter => (1, 0),
+                    AP::TopRight => (2, 0),
+                    AP::MiddleLeft => (0, 1),
+                    AP::MiddleCenter => (1, 1),
+                    AP::MiddleRight => (2, 1),
+                    AP::BottomLeft => (0, 2),
+                    AP::BottomCenter => (1, 2),
+                    AP::BottomRight => (2, 2),
                 };
-                let pos = xf.apply(t.insertion_point.x, t.insertion_point.y);
+                let lines: Vec<&str> = wrapped.split('\n').collect();
+                let line_step = t.height.max(1e-4) * 1.6667;
+                let total_span = (lines.len().saturating_sub(1) as f64) * line_step;
+                let start_down = match v_idx {
+                    0 => 0.0,
+                    1 => -total_span * 0.5,
+                    _ => -total_span,
+                };
+                let (sr, cr) = t.rotation.sin_cos();
+                let world_h = (t.height * xf.scale_y()).max(1e-4) as f32;
                 let rot = xf.transform_angle(t.rotation);
-                out.push_text(
-                    pos,
-                    (t.height * xf.scale_y()).max(1e-4) as f32,
-                    anchor,
-                    rot,
-                    wrapped,
-                    color,
-                    lid,
-                );
+                let row_anchor = v_idx * 3 + h_idx;
+                for (li, line) in lines.iter().enumerate() {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let d = start_down + (li as f64) * line_step;
+                    let lx = t.insertion_point.x + d * sr;
+                    let ly = t.insertion_point.y - d * cr;
+                    out.push_text(
+                        xf.apply(lx, ly),
+                        world_h,
+                        row_anchor,
+                        rot,
+                        (*line).to_owned(),
+                        color,
+                        lid,
+                    );
+                }
             }
         }
         EntityType::AttributeEntity(attr) => {
@@ -1396,6 +1454,7 @@ fn collect_entity(
             }
             let bkey = ins.block_name.to_ascii_lowercase();
             let base = idx.base_points.get(&bkey).copied().unwrap_or([0.0, 0.0]);
+            let ocs = ocs_xform(ins.normal);
             let child = Xform2::trs(
                 ins.insert_point.x,
                 ins.insert_point.y,
@@ -1404,7 +1463,7 @@ fn collect_entity(
                 ins.rotation,
             );
             let base_shift = Xform2::translate(-base[0], -base[1]);
-            let next_xf = xf.compose(child).compose(base_shift);
+            let next_xf = xf.compose(ocs).compose(child).compose(base_shift);
             if let Some(subs) = idx.blocks.get(&bkey).filter(|v| !v.is_empty()) {
                 for &sub in subs {
                     collect_entity(
