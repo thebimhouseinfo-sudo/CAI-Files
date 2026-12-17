@@ -814,7 +814,7 @@ fn collect_entity(
             let a_len = el.major_axis.x.hypot(el.major_axis.y);
             if a_len > 1e-6 {
                 let rot = el.major_axis.y.atan2(el.major_axis.x);
-                let b_len = a_len * el.radius_ratio;
+                let b_len = a_len * el.minor_axis_ratio;
                 let (sr, cr) = rot.sin_cos();
                 let mut sweep = el.end_parameter - el.start_parameter;
                 if sweep <= 0.0 {
