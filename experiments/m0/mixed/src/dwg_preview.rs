@@ -13,7 +13,7 @@ use std::{
 };
 
 const MAX_SOURCE: u64 = 64 * 1024 * 1024;
-const MAX_SEGMENTS_PER_SPACE: usize = 250_000;
+const MAX_SEGMENTS_PER_SPACE: usize = 2_000_000;
 
 pub(super) struct CadSpace {
     pub name: String,
@@ -670,7 +670,7 @@ fn collect_entity(
         EntityType::Circle(c) => {
             let color = resolve_entity_color(doc, &c.common, parent_layer);
             let dash = resolve_dash_world(doc, &c.common);
-            let steps = 64;
+            let steps = 20;
             let mut prev = xf.apply(c.center.x + c.radius, c.center.y);
             for i in 1..=steps {
                 let a = (i as f64 / steps as f64) * TAU;
@@ -686,7 +686,7 @@ fn collect_entity(
             if sweep <= 0.0 {
                 sweep += TAU;
             }
-            let steps = ((sweep / TAU) * 64.0).ceil().clamp(12.0, 64.0) as usize;
+            let steps = ((sweep / TAU) * 24.0).ceil().clamp(6.0, 24.0) as usize;
             let mut prev = xf.apply(
                 arc.center.x + arc.radius * arc.start_angle.cos(),
                 arc.center.y + arc.radius * arc.start_angle.sin(),
@@ -708,10 +708,12 @@ fn collect_entity(
                 return;
             }
             for w in pl.vertices.windows(2) {
-                push_seg(
+                emit_bulge_seg(
                     space,
-                    xf.apply(w[0].location.x, w[0].location.y),
-                    xf.apply(w[1].location.x, w[1].location.y),
+                    xf,
+                    [w[0].location.x, w[0].location.y],
+                    [w[1].location.x, w[1].location.y],
+                    w[0].bulge,
                     color,
                     dash,
                 );
@@ -719,14 +721,133 @@ fn collect_entity(
             if pl.is_closed {
                 let first = &pl.vertices[0];
                 let last = &pl.vertices[pl.vertices.len() - 1];
-                push_seg(
+                emit_bulge_seg(
                     space,
-                    xf.apply(last.location.x, last.location.y),
-                    xf.apply(first.location.x, first.location.y),
+                    xf,
+                    [last.location.x, last.location.y],
+                    [first.location.x, first.location.y],
+                    last.bulge,
                     color,
                     dash,
                 );
             }
+        }
+        EntityType::Polyline2D(pl) => {
+            let color = resolve_entity_color(doc, &pl.common, parent_layer);
+            let dash = resolve_dash_world(doc, &pl.common);
+            if pl.vertices.len() < 2 {
+                return;
+            }
+            for w in pl.vertices.windows(2) {
+                emit_bulge_seg(
+                    space,
+                    xf,
+                    [w[0].location.x, w[0].location.y],
+                    [w[1].location.x, w[1].location.y],
+                    w[0].bulge,
+                    color,
+                    dash,
+                );
+            }
+            if pl.is_closed() {
+                let first = &pl.vertices[0];
+                let last = &pl.vertices[pl.vertices.len() - 1];
+                emit_bulge_seg(
+                    space,
+                    xf,
+                    [last.location.x, last.location.y],
+                    [first.location.x, first.location.y],
+                    last.bulge,
+                    color,
+                    dash,
+                );
+            }
+        }
+        EntityType::Polyline3D(pl) => {
+            let color = resolve_entity_color(doc, &pl.common, parent_layer);
+            let dash = resolve_dash_world(doc, &pl.common);
+            if pl.vertices.len() < 2 {
+                return;
+            }
+            for w in pl.vertices.windows(2) {
+                push_seg(
+                    space,
+                    xf.apply(w[0].position.x, w[0].position.y),
+                    xf.apply(w[1].position.x, w[1].position.y),
+                    color,
+                    dash,
+                );
+            }
+            if pl.is_closed() {
+                let first = &pl.vertices[0];
+                let last = &pl.vertices[pl.vertices.len() - 1];
+                push_seg(
+                    space,
+                    xf.apply(last.position.x, last.position.y),
+                    xf.apply(first.position.x, first.position.y),
+                    color,
+                    dash,
+                );
+            }
+        }
+        EntityType::Spline(sp) => {
+            let color = resolve_entity_color(doc, &sp.common, parent_layer);
+            let dash = resolve_dash_world(doc, &sp.common);
+            let pts = if sp.fit_points.len() >= 2 {
+                &sp.fit_points
+            } else {
+                &sp.control_points
+            };
+            for w in pts.windows(2) {
+                push_seg(
+                    space,
+                    xf.apply(w[0].x, w[0].y),
+                    xf.apply(w[1].x, w[1].y),
+                    color,
+                    dash,
+                );
+            }
+        }
+        EntityType::Ellipse(el) => {
+            let color = resolve_entity_color(doc, &el.common, parent_layer);
+            let dash = resolve_dash_world(doc, &el.common);
+            let a_len = el.major_axis.x.hypot(el.major_axis.y);
+            if a_len > 1e-6 {
+                let rot = el.major_axis.y.atan2(el.major_axis.x);
+                let b_len = a_len * el.radius_ratio;
+                let (sr, cr) = rot.sin_cos();
+                let mut sweep = el.end_parameter - el.start_parameter;
+                if sweep <= 0.0 {
+                    sweep += TAU;
+                }
+                let steps = ((sweep / TAU) * 24.0).ceil().clamp(8.0, 24.0) as usize;
+                let eval = |t: f64| -> [f32; 2] {
+                    let lx = a_len * t.cos();
+                    let ly = b_len * t.sin();
+                    xf.apply(
+                        el.center.x + lx * cr - ly * sr,
+                        el.center.y + lx * sr + ly * cr,
+                    )
+                };
+                let mut prev = eval(el.start_parameter);
+                for i in 1..=steps {
+                    let t = el.start_parameter + sweep * (i as f64 / steps as f64);
+                    let cur = eval(t);
+                    push_seg(space, prev, cur, color, dash);
+                    prev = cur;
+                }
+            }
+        }
+        EntityType::Solid(s) => {
+            let color = resolve_entity_color(doc, &s.common, parent_layer);
+            let p0 = xf.apply(s.first_corner.x, s.first_corner.y);
+            let p1 = xf.apply(s.second_corner.x, s.second_corner.y);
+            let p2 = xf.apply(s.fourth_corner.x, s.fourth_corner.y);
+            let p3 = xf.apply(s.third_corner.x, s.third_corner.y);
+            push_seg(space, p0, p1, color, 0.0);
+            push_seg(space, p1, p2, color, 0.0);
+            push_seg(space, p2, p3, color, 0.0);
+            push_seg(space, p3, p0, color, 0.0);
         }
         EntityType::Leader(leader) => {
             if leader.vertices.len() >= 2 {
@@ -870,7 +991,7 @@ fn collect_entity(
                             if sweep <= 0.0 {
                                 sweep += TAU;
                             }
-                            let steps = ((sweep / TAU) * 48.0).ceil().clamp(8.0, 48.0) as usize;
+                            let steps = ((sweep / TAU) * 16.0).ceil().clamp(6.0, 16.0) as usize;
                             let mut prev = xf.apply(
                                 arc.center.x + arc.radius * arc.start_angle.cos(),
                                 arc.center.y + arc.radius * arc.start_angle.sin(),
@@ -1033,6 +1154,51 @@ fn collect_entity(
     }
 }
 
+fn emit_bulge_seg(
+    space: &mut CadSpace,
+    xf: Xform2,
+    p0: [f64; 2],
+    p1: [f64; 2],
+    bulge: f64,
+    color: Color32,
+    dash: f32,
+) {
+    if bulge.abs() < 1e-4 {
+        push_seg(space, xf.apply(p0[0], p0[1]), xf.apply(p1[0], p1[1]), color, dash);
+        return;
+    }
+    let dx = p1[0] - p0[0];
+    let dy = p1[1] - p0[1];
+    let chord = dx.hypot(dy);
+    if chord < 1e-6 {
+        return;
+    }
+    let theta = 4.0 * bulge.atan();
+    let half_theta = theta * 0.5;
+    let sin_h = half_theta.sin();
+    if sin_h.abs() < 1e-6 {
+        push_seg(space, xf.apply(p0[0], p0[1]), xf.apply(p1[0], p1[1]), color, dash);
+        return;
+    }
+    let radius = (chord * 0.5 / sin_h).abs();
+    let sag_offset = (chord * 0.5) / half_theta.tan();
+    let mx = (p0[0] + p1[0]) * 0.5;
+    let my = (p0[1] + p1[1]) * 0.5;
+    let ux = -dy / chord;
+    let uy = dx / chord;
+    let cx = mx + ux * sag_offset;
+    let cy = my + uy * sag_offset;
+    let a0 = (p0[1] - cy).atan2(p0[0] - cx);
+    let steps = ((theta.abs() / TAU) * 20.0).ceil().clamp(4.0, 20.0) as usize;
+    let mut prev = xf.apply(p0[0], p0[1]);
+    for i in 1..=steps {
+        let a = a0 + theta * (i as f64 / steps as f64);
+        let cur = xf.apply(cx + radius * a.cos(), cy + radius * a.sin());
+        push_seg(space, prev, cur, color, dash);
+        prev = cur;
+    }
+}
+
 fn emit_hatch_fill(
     poly: &[[f64; 2]],
     h: &acadrust::entities::Hatch,
@@ -1082,7 +1248,7 @@ fn emit_hatch_fill(
             ry_max = ry_max.max(ry);
         }
         let span = (ry_max - ry_min).max(1e-3);
-        let step = raw_step.max(span / 48.0);
+        let step = raw_step.clamp(span / 36.0, span / 4.0);
         let mut y = ry_min + step * 0.5;
         let mut xs = Vec::new();
         while y < ry_max {
