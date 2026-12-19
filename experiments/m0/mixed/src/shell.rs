@@ -378,6 +378,7 @@ pub(super) struct Shell {
     sort: folder_tree::SortOptions,
     show_hidden: bool,
     hidden_extensions: BTreeSet<String>,
+    filter_draft: Option<BTreeSet<String>>,
     tree_epoch: u64,
     folder_error: Option<String>,
     error_details_open: bool,
@@ -1008,6 +1009,7 @@ impl Shell {
             sort: folder_tree::SortOptions::default(),
             show_hidden: false,
             hidden_extensions: BTreeSet::new(),
+            filter_draft: None,
             tree_epoch: 0,
             folder_error: None,
             error_details_open: false,
@@ -5982,7 +5984,7 @@ impl Probe {
                         } else {
                             "Filter*"
                         };
-                        ui.menu_button(filter_label, |ui| {
+                        let filter_menu = ui.menu_button(filter_label, |ui| {
                             let mut exts = BTreeSet::new();
                             if let Some(Ok(entries)) =
                                 self.shell.folder_rows.get(&self.shell.folder)
@@ -5993,26 +5995,65 @@ impl Probe {
                                     }
                                 }
                             }
-                            if ui.button("Show all extensions").clicked() {
-                                self.shell.hidden_extensions.clear();
-                                ui.close();
-                            }
+                            let mut draft = self
+                                .shell
+                                .filter_draft
+                                .take()
+                                .unwrap_or_else(|| self.shell.hidden_extensions.clone());
+                            let mut apply = false;
+                            let mut cancel = false;
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Select all").clicked() {
+                                    draft.clear();
+                                }
+                                if ui
+                                    .small_button("Deselect all")
+                                    .on_hover_text("Hide every type, then tick the one you want to see")
+                                    .clicked()
+                                {
+                                    draft.extend(exts.iter().cloned());
+                                }
+                            });
                             ui.separator();
                             if exts.is_empty() {
                                 ui.weak("No files in current folder");
                             } else {
-                                for ext in exts {
-                                    let mut shown = !self.shell.hidden_extensions.contains(&ext);
-                                    if ui.checkbox(&mut shown, &ext).changed() {
-                                        if shown {
-                                            self.shell.hidden_extensions.remove(&ext);
-                                        } else {
-                                            self.shell.hidden_extensions.insert(ext);
+                                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                                    for ext in &exts {
+                                        let mut shown = !draft.contains(ext);
+                                        if ui.checkbox(&mut shown, ext).changed() {
+                                            if shown {
+                                                draft.remove(ext);
+                                            } else {
+                                                draft.insert(ext.clone());
+                                            }
                                         }
                                     }
+                                });
+                            }
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                if ui.button("Apply").clicked() {
+                                    apply = true;
                                 }
+                                if ui.button("Cancel").clicked() {
+                                    cancel = true;
+                                }
+                            });
+                            if apply {
+                                self.shell.hidden_extensions = draft;
+                                self.shell.filter_draft = None;
+                                ui.close();
+                            } else if cancel {
+                                self.shell.filter_draft = None;
+                                ui.close();
+                            } else {
+                                self.shell.filter_draft = Some(draft);
                             }
                         });
+                        if filter_menu.inner.is_none() {
+                            self.shell.filter_draft = None;
+                        }
                         ui.menu_button("Sort", |ui| {
                             ui.label("Sort by");
                             for (by, label) in [
