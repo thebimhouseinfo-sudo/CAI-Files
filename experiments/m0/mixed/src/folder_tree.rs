@@ -36,19 +36,92 @@ pub(super) enum SortBy {
     Size,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct SortOptions {
+impl SortBy {
+    pub const ALL: [Self; 5] = [
+        Self::Name,
+        Self::DateModified,
+        Self::DateCreated,
+        Self::Type,
+        Self::Size,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::DateModified => "Date Modified",
+            Self::DateCreated => "Date Created",
+            Self::Type => "Type",
+            Self::Size => "Size",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum GroupBy {
+    #[default]
+    None,
+    Type,
+    DateModified,
+    DateCreated,
+    Size,
+}
+
+impl GroupBy {
+    pub const ALL: [Self; 5] = [
+        Self::None,
+        Self::Type,
+        Self::DateModified,
+        Self::DateCreated,
+        Self::Size,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Type => "Type",
+            Self::DateModified => "Date Modified",
+            Self::DateCreated => "Date Created",
+            Self::Size => "Size",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SortRule {
     pub by: SortBy,
     pub ascending: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SortOptions {
+    pub rules: [Option<SortRule>; 3],
+    pub group_by: GroupBy,
     pub folders_first: bool,
 }
 
 impl Default for SortOptions {
     fn default() -> Self {
         Self {
-            by: SortBy::Name,
-            ascending: true,
+            rules: [
+                Some(SortRule {
+                    by: SortBy::Name,
+                    ascending: true,
+                }),
+                None,
+                None,
+            ],
+            group_by: GroupBy::None,
             folders_first: true,
+        }
+    }
+}
+
+impl SortOptions {
+    pub fn single(by: SortBy, ascending: bool, folders_first: bool) -> Self {
+        Self {
+            rules: [Some(SortRule { by, ascending }), None, None],
+            group_by: GroupBy::None,
+            folders_first,
         }
     }
 }
@@ -172,14 +245,7 @@ pub(super) fn children(path: &Path) -> io::Result<Vec<Entry>> {
                 .flatten(),
         });
     }
-    sort_entries(
-        &mut out,
-        SortOptions {
-            by: SortBy::Name,
-            ascending: true,
-            folders_first: true,
-        },
-    );
+    sort_entries(&mut out, SortOptions::single(SortBy::Name, true, true));
     Ok(out)
 }
 
@@ -209,38 +275,100 @@ fn natural_cmp(mut a: &[u8], mut b: &[u8]) -> Ordering {
     a.len().cmp(&b.len())
 }
 
-pub(super) fn sort_entries(entries: &mut [Entry], options: SortOptions) {
-    entries.sort_by(|a, b| {
-        let folder_order = if options.folders_first {
-            (a.kind != Kind::Folder).cmp(&(b.kind != Kind::Folder))
-        } else {
-            Ordering::Equal
-        };
-        folder_order
-            .then_with(|| {
-                let order = match options.by {
-                    SortBy::Name => compare_names(a, b),
-                    SortBy::DateModified => {
-                        compare_optional(&a.modified, &b.modified, options.ascending)
+pub(super) fn entry_group(entry: &Entry, group_by: GroupBy, now: SystemTime) -> (u8, String) {
+    match group_by {
+        GroupBy::None => (0, String::new()),
+        GroupBy::Type => match entry.kind {
+            Kind::Folder => (0, "Folders".to_owned()),
+            Kind::File => match entry
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_lowercase)
+            {
+                Some(ext) if !ext.is_empty() => (1, format!(".{ext}")),
+                _ => (2, "No extension".to_owned()),
+            },
+            Kind::LinkOrOther => (3, "Other".to_owned()),
+        },
+        GroupBy::DateModified | GroupBy::DateCreated => {
+            let ts = if group_by == GroupBy::DateModified {
+                entry.modified
+            } else {
+                entry.created
+            };
+            match ts {
+                None => (5, "Unknown date".to_owned()),
+                Some(t) => {
+                    let age_secs = now.duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
+                    const DAY: u64 = 86_400;
+                    if age_secs < DAY {
+                        (0, "Today".to_owned())
+                    } else if age_secs < 7 * DAY {
+                        (1, "Last 7 days".to_owned())
+                    } else if age_secs < 30 * DAY {
+                        (2, "Last 30 days".to_owned())
+                    } else if age_secs < 365 * DAY {
+                        (3, "This year".to_owned())
+                    } else {
+                        (4, "Older".to_owned())
                     }
-                    SortBy::DateCreated => {
-                        compare_optional(&a.created, &b.created, options.ascending)
-                    }
-                    SortBy::Type => entry_type(a).cmp(&entry_type(b)),
-                    SortBy::Size => compare_optional(&a.size, &b.size, options.ascending),
-                };
-                if matches!(
-                    options.by,
-                    SortBy::DateModified | SortBy::DateCreated | SortBy::Size
-                ) {
-                    order
-                } else if options.ascending {
-                    order
-                } else {
-                    order.reverse()
                 }
-            })
-            .then_with(|| compare_names(a, b))
+            }
+        }
+        GroupBy::Size => match entry.kind {
+            Kind::Folder => (0, "Folders".to_owned()),
+            Kind::LinkOrOther => (6, "Other".to_owned()),
+            Kind::File => match entry.size {
+                None => (5, "Unknown size".to_owned()),
+                Some(0) => (1, "Empty (0 B)".to_owned()),
+                Some(s) if s < 100 * 1024 => (2, "Small (< 100 KB)".to_owned()),
+                Some(s) if s < 10 * 1024 * 1024 => (3, "Medium (< 10 MB)".to_owned()),
+                Some(_) => (4, "Large (≥ 10 MB)".to_owned()),
+            },
+        },
+    }
+}
+
+fn compare_by_rule(a: &Entry, b: &Entry, rule: SortRule) -> Ordering {
+    let order = match rule.by {
+        SortBy::Name => compare_names(a, b),
+        SortBy::DateModified => compare_optional(&a.modified, &b.modified, rule.ascending),
+        SortBy::DateCreated => compare_optional(&a.created, &b.created, rule.ascending),
+        SortBy::Type => entry_type(a).cmp(&entry_type(b)),
+        SortBy::Size => compare_optional(&a.size, &b.size, rule.ascending),
+    };
+    if matches!(
+        rule.by,
+        SortBy::DateModified | SortBy::DateCreated | SortBy::Size
+    ) || rule.ascending
+    {
+        order
+    } else {
+        order.reverse()
+    }
+}
+
+pub(super) fn sort_entries(entries: &mut [Entry], options: SortOptions) {
+    let now = SystemTime::now();
+    entries.sort_by(|a, b| {
+        let mut ord = Ordering::Equal;
+        if options.group_by != GroupBy::None {
+            ord = entry_group(a, options.group_by, now)
+                .cmp(&entry_group(b, options.group_by, now));
+        }
+        if ord == Ordering::Equal && options.folders_first {
+            ord = (a.kind != Kind::Folder).cmp(&(b.kind != Kind::Folder));
+        }
+        if ord == Ordering::Equal {
+            for rule in options.rules.into_iter().flatten() {
+                ord = compare_by_rule(a, b, rule);
+                if ord != Ordering::Equal {
+                    break;
+                }
+            }
+        }
+        ord.then_with(|| compare_names(a, b))
             .then_with(|| a.path.cmp(&b.path))
     });
 }
@@ -1128,14 +1256,7 @@ mod tests {
         std::fs::write(root.0.join("small.txt"), b"x").unwrap();
         std::fs::write(root.0.join("large.txt"), b"12345").unwrap();
         let mut rows = children(&root.0).unwrap();
-        sort_entries(
-            &mut rows,
-            SortOptions {
-                by: SortBy::Size,
-                ascending: false,
-                folders_first: true,
-            },
-        );
+        sort_entries(&mut rows, SortOptions::single(SortBy::Size, false, true));
         assert_eq!(
             rows.iter()
                 .map(|entry| entry.name.as_str())
