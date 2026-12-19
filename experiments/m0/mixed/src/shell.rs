@@ -2183,7 +2183,8 @@ impl Shell {
         let rows = match rows {
             Ok(rows) => rows,
             Err(err) => {
-                ui.label(format!("Cannot list folder: {err}"));
+                ui.weak("Folder cannot be listed — see status bar.");
+                self.operation_notice = Some(format!("Cannot list folder: {err}"));
                 return;
             }
         };
@@ -2368,8 +2369,20 @@ impl Shell {
                         self.file_actions(ui, &path);
                     }); }
                 } else if entry.kind == Kind::File {
-                    let (row, _, menu) = self.file_row(ui, &path, entry.name, false);
+                    let (row, open_now, menu) = self.file_row(ui, &path, entry.name, false);
                     if row.has_focus() { *focused = Some(path.clone()); }
+                    if open_now {
+                        let kind = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| format!(".{}", e.to_ascii_lowercase()))
+                            .unwrap_or_else(|| "This".to_owned());
+                        self.discard_raster();
+                        self.preview_error = None;
+                        self.operation_notice = Some(format!(
+                            "{kind} files have no built-in viewer yet. Double-click to open in the default app."
+                        ));
+                    }
                     let extension = path.extension().and_then(|extension| extension.to_str());
                     let row = match extension {
                         Some(extension) if extension.eq_ignore_ascii_case("doc") =>
