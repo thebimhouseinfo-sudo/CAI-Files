@@ -7,6 +7,7 @@ CAI is the common native Rust framework and final product. CAI-Files is phase on
   Activity Bar at far left; Navigation module panel; center document tabs/canvas; right contextual inspector (Properties or Object Tree); compact menu/status and active-file contextual ribbon plus a common View ribbon tab.
   No floor navigation, chat or command line, job monitor or generic CAD ribbon.
 - Explorer tree covers ordinary accessible OS roots (not only opened project), local/network/mounted cloud volumes.
+  A small Home control returns to a virtual This PC root whose tree lists mounted drives; choosing a drive opens that drive in the tree.
   Expanding a folder does not open a document.
   Pin selected folder temporarily makes it visible root; hide unrelated ancestors and siblings, never modify filesystem or security scope.
   Unpin restores former tree expansion and selection.
@@ -23,7 +24,7 @@ CAI is the common native Rust framework and final product. CAI-Files is phase on
   Closing a tab does not delete the file.
   Replacing an active tab and closing it follow the same review lifecycle gate (C08.3): persist the review separately before releasing the old session, or explicitly offer Save / Discard / Cancel; Cancel retains the existing tab and preview.
   Proposed default autosave to app-owned storage with explicit recovery on save failure (OD08).
-- File menu: View in New Tab, Open, Open With, Rename, Cut, Copy, Paste into containing directory when valid, Move, Copy Path, Delete, Properties.
+- File menu: View in New Tab first, then Open/Open With, Rename, Cut, Copy, Paste into containing directory when valid, Move, Copy Path, Delete, and Properties last.
   Folder menu: New submenu, Pin/Unpin, Add/Remove Favorites, Rename/Cut/Copy/Paste/Move/Copy Path/Delete/Properties; NO Open or View in New Tab.
   Folder row trailing + (hover/selection, keyboard accessible) opens same New submenu targeted to that folder.
 - New: Folder, Shortcut, Text (.txt), HTML (.html); Word, Excel, PowerPoint only when OS discovery confirms viable creation method.
@@ -39,6 +40,7 @@ CAI is the common native Rust framework and final product. CAI-Files is phase on
   When an open source changes externally, mark the view stale and offer controlled reload; never silently attach review marks to a different source revision.
   Reconcile known renames/moves by identity; do not silently reopen a different file at the same path.
 - PDF/Image viewer: zoom anchored at pointer, pan middle-button, fit page/width, rotate view in 90° steps, PDF page selection.
+  PDF pages rerender asynchronously at a bounded resolution matched to the zoom level; keep the current raster visible until the higher-resolution page is ready.
   Highlight = shape transparent fill, zero stroke; Rectangle = stroke only, zero fill; Leader = arrow + text; Text = standalone.
   Colors, opacity/line width in Properties.
   Region snapshot copies or exports image at defined resolution, with explicit include-markup option.
@@ -61,7 +63,8 @@ CAI is the common native Rust framework and final product. CAI-Files is phase on
   Load asynchronously, bound GPU/RAM cache, discard stale load results, use lightweight shaded/wireframe representation as appropriate.
   No specialist New menu item.
 - Contextual Ribbon updates on active tab.
-  Hide independently; full-screen reading hides shell chrome and restores exact prior layout/camera on exit.
+  Hide independently; full-screen mode keeps the ribbon available and omits the extra application-title header.
+  Entering/exiting full screen restores the prior workspace and camera state.
   Panels resize, collapse and hide in fixed shared shell regions; no free-form panel or document docking in Phase 1 (C01/C14).
   Right inspector is contextual: IFC opens Object Tree by default, not Properties. A Properties button on the panel and the Explorer file context-menu Properties command open file properties on demand; selected-object/markup properties remain explicitly available where meaningful.
   Switching back to Object Tree retains its state; selection alone does not switch panel mode.
@@ -97,7 +100,7 @@ CAI is the common native Rust framework and final product. CAI-Files is phase on
   Shared layout manager owns document pane arrangement, independent of file type and Explorer; future CAD/BIM can reuse it.
 - Acceptance: open mixed PDF, Excel, IFC documents; tile in both directions, operate each pane, verify only its state changes, switch focus and Single View, verify all tabs and original state retained, open/close while tiled, resize, fullscreen restore, no stale asynchronous rendering or wrong-document command routing.
 ## Shared 3D navigation — CAI Native Demo v0.10.2 reference
-- Flat View Pad (3×3) at upper right: center displays current orientation; cardinal positions dynamically show orthographic target faces (Top/Bottom/Front/Back/Left/Right), corners provide isometric directions, impossible/unavailable slots left blank.
+- Flat View Pad (3×3) at upper right, aligned with the v0.10.2 reference: center displays current orientation; Top, Front and Right occupy the reference cardinal slots; four corners provide isometric directions and unused slots remain blank.
   Top-view North Up is a reference control.
   This is the v0.10.2 flat pad, not a photorealistic cube.
   Use a shared camera basis and orthographic projection for both orientation pad and rendering.
@@ -186,3 +189,12 @@ Disposable real filesystem fixtures (Unicode, long path, symlink/junction, colli
 ## Delivery and further research
 See [Plan](PLAN.md) and [Milestones](MILESTONES.md) for workstreams, dependencies and exit gates.
 Research missing capabilities needed to satisfy the outcome Criteria and propose necessary additions to the minimum requirements with evidence; do not add unrelated features.
+
+## PDF and image Compare (Windows package 1)
+
+Open a second supported PDF/PNG in a new tab, then select it in the primary document's **Compare** control. The current rendered page of each PDF is used; switches of page are explicit. File names/paths in the selector identify candidates. Compare does not change or export either source.
+
+- Draw both on one canvas at a common zoom with no forced stretch, starting at a common top-left origin. This is visual alignment of rendered content, not measurement calibration across different source resolutions.
+- Drag only moves the upper layer; the lower layer remains fixed. Store the offset in unzoomed canvas units. Zoom and Fit change the common scale, not the relative registration.
+- Top opacity ranges from 0% (only bottom) to 100% (normal drawing of the top layer on the bottom, honoring native transparent pixels). Swap changes z-order and the draggable layer, not either layer's registration. Reset alignment clears offsets explicitly. When either compared tab closes or is replaced, end the comparison.
+- Desktop acceptance: use asymmetric PDF/image fixtures with shared landmarks. Align the top by dragging; confirm a fixed bottom landmark during drag, then zoom in/out and check the overlay still aligns. Test both opacity endpoints, swap without motion, drag the new top, reset alignment, and confirm source hashes remain identical. Mixed PDF/PNG must work. No pixel-difference or automatic registration is implied.
