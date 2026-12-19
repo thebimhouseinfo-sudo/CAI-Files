@@ -5710,7 +5710,28 @@ impl Probe {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Ready").color(p.success));
                         ui.separator();
-                        ui.weak("Read-only preview");
+                        if !self.shell.selected_files.is_empty() {
+                            ui.label(format!("{} selected", self.shell.selected_files.len()));
+                            if ui
+                                .small_button("Clear selection")
+                                .on_hover_text("Clear the file selection")
+                                .clicked()
+                            {
+                                self.shell.clear_selection();
+                            }
+                            ui.separator();
+                        }
+                        if let Some(notice) = self.shell.operation_notice.clone() {
+                            let short: String = if notice.chars().count() > 110 {
+                                notice.chars().take(109).collect::<String>() + "…"
+                            } else {
+                                notice.clone()
+                            };
+                            ui.label(short).on_hover_text(notice);
+                            if ui.small_button("×").on_hover_text("Dismiss").clicked() {
+                                self.shell.operation_notice = None;
+                            }
+                        }
                         if self
                             .shell
                             .pending_raster
@@ -6049,17 +6070,6 @@ impl Probe {
                         self.shell.name_form(ui);
                         self.shell.move_form(ui);
                         self.shell.shortcut_form(ui);
-                    }
-                    if let Some(notice) = &self.shell.operation_notice {
-                        ui.label(notice);
-                    }
-                    if !self.shell.selected_files.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{} selected", self.shell.selected_files.len()));
-                            if ui.small_button("Clear selection").clicked() {
-                                self.shell.clear_selection();
-                            }
-                        });
                     }
                     ui.horizontal(|ui| {
                         if icon_button(
