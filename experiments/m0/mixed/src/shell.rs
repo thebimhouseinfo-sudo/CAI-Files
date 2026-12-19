@@ -3243,12 +3243,23 @@ impl Shell {
             return false;
         };
         let mut interacted = false;
-        if session.document.clipped {
-            ui.weak("Preview truncated at the safe text limit.");
-        }
         let matching = session.matching_paragraphs.as_deref();
         if let Some(matches) = matching {
-            ui.weak(format!("{} matching paragraph(s)", matches.len()));
+            self.operation_notice = Some(format!("{} matching paragraph(s)", matches.len()));
+        } else if self
+            .operation_notice
+            .as_deref()
+            .is_some_and(|n| n.ends_with("matching paragraph(s)"))
+        {
+            self.operation_notice = None;
+        }
+        let clip_id = egui::Id::new(("docx-clip-notice", index));
+        if session.document.clipped
+            && matching.is_none()
+            && !ui.data(|d| d.get_temp::<bool>(clip_id).unwrap_or(false))
+        {
+            self.operation_notice = Some("Preview truncated at the safe text limit.".to_owned());
+            ui.data_mut(|d| d.insert_temp(clip_id, true));
         }
         let zoom = session.zoom;
         let p = self.theme.palette();
@@ -5941,7 +5952,9 @@ impl Probe {
                                 }
                             }
                             Err(error) => {
-                                ui.label(format!("Cannot list drives: {error}"));
+                                ui.weak("Drives unavailable — see status bar.");
+                                self.shell.operation_notice =
+                                    Some(format!("Cannot list drives: {error}"));
                             }
                         });
                         let width = (ui.available_width() - 36.0).max(40.0);
@@ -6354,7 +6367,9 @@ impl Probe {
                                     }
                                 }
                                 Err(error) => {
-                                    ui.label(format!("Cannot list drives: {error}"));
+                                    ui.weak("Drives unavailable — see status bar.");
+                                    self.shell.operation_notice =
+                                        Some(format!("Cannot list drives: {error}"));
                                 }
                             }
                         } else {
