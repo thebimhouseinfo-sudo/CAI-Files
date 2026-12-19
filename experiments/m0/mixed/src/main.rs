@@ -1193,6 +1193,16 @@ fn show_raster(
     let painter = ui.painter().with_clip_rect(viewport);
     paint_raster(&painter, texture, image_rect, turns, 255);
     let (marked, captured) = markup.overlay(ui, &response, image_rect, turns, page, active);
+    if response.hovered() {
+        let pan_mode = left_pan && markup.tool.is_none();
+        if response.dragged_by(egui::PointerButton::Middle)
+            || (pan_mode && response.dragged_by(egui::PointerButton::Primary))
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if pan_mode {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    }
     activate |= response.clicked()
         && response
             .interact_pointer_pos()

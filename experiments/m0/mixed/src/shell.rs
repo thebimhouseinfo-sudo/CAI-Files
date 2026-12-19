@@ -2091,6 +2091,11 @@ impl Shell {
             self.range_request = Some(path.to_owned());
         }
         let open = row.clicked() && !modifiers.ctrl && !modifiers.shift;
+        if row.double_clicked() && !modifiers.ctrl && !modifiers.shift {
+            if let Err(error) = folder_tree::open_associated(path) {
+                self.operation_notice = Some(format!("Cannot open {}: {error}", path.display()));
+            }
+        }
         if open {
             self.selected_files.clear();
             self.range_anchor = Some(path.to_owned());

@@ -691,22 +691,63 @@ impl Markup {
                             draw_arrow_head(&painter, p0, cur, preview_stroke);
                         }
                         Tool::Screenshot => {
+                            let r = r.intersect(surface);
+                            let dim = Color32::from_black_alpha(95);
+                            let s = surface;
                             painter.rect_filled(
-                                r,
+                                Rect::from_min_max(s.min, egui::pos2(s.max.x, r.min.y)),
                                 0.0,
-                                Color32::from_rgba_unmultiplied(90, 175, 255, 36),
+                                dim,
+                            );
+                            painter.rect_filled(
+                                Rect::from_min_max(egui::pos2(s.min.x, r.max.y), s.max),
+                                0.0,
+                                dim,
+                            );
+                            painter.rect_filled(
+                                Rect::from_min_max(
+                                    egui::pos2(s.min.x, r.min.y),
+                                    egui::pos2(r.min.x, r.max.y),
+                                ),
+                                0.0,
+                                dim,
+                            );
+                            painter.rect_filled(
+                                Rect::from_min_max(
+                                    egui::pos2(r.max.x, r.min.y),
+                                    egui::pos2(s.max.x, r.max.y),
+                                ),
+                                0.0,
+                                dim,
                             );
                             painter.rect_stroke(
                                 r,
                                 0.0,
                                 Stroke::new(1.5, Color32::from_rgb(90, 175, 255)),
-                                StrokeKind::Inside,
+                                StrokeKind::Outside,
+                            );
+                            painter.text(
+                                r.left_bottom() + egui::vec2(2.0, 4.0),
+                                egui::Align2::LEFT_TOP,
+                                format!("{:.0} × {:.0}", r.width(), r.height()),
+                                egui::FontId::proportional(12.0),
+                                Color32::WHITE,
                             );
                         }
                         Tool::Select => (),
                     }
                 }
             }
+        }
+
+        if active
+            && response.hovered()
+            && !matches!(tool, None | Some(Tool::Select))
+            && ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| surface.contains(p))
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
 
         (tool.is_some(), captured_rect)
