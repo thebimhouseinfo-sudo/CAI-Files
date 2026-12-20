@@ -6024,74 +6024,79 @@ impl Probe {
                         } else {
                             "Filter*"
                         };
-                        let filter_menu = ui.menu_button(filter_label, |ui| {
-                            let mut exts = BTreeSet::new();
-                            if let Some(Ok(entries)) =
-                                self.shell.folder_rows.get(&self.shell.folder)
-                            {
-                                for entry in entries {
-                                    if entry.kind == Kind::File {
-                                        exts.insert(file_extension_key(&entry.path));
-                                    }
-                                }
-                            }
-                            let mut draft = self
-                                .shell
-                                .filter_draft
-                                .take()
-                                .unwrap_or_else(|| self.shell.hidden_extensions.clone());
-                            let mut apply = false;
-                            let mut cancel = false;
-                            ui.horizontal(|ui| {
-                                if ui.small_button("Select all").clicked() {
-                                    draft.clear();
-                                }
-                                if ui
-                                    .small_button("Deselect all")
-                                    .on_hover_text("Hide every type, then tick the one you want to see")
-                                    .clicked()
+                        let filter_btn = ui.button(filter_label);
+                        let filter_popup = egui::Popup::from_toggle_button_response(&filter_btn)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| {
+                                ui.set_min_width(230.0);
+                                let mut exts = BTreeSet::new();
+                                if let Some(Ok(entries)) =
+                                    self.shell.folder_rows.get(&self.shell.folder)
                                 {
-                                    draft.extend(exts.iter().cloned());
-                                }
-                            });
-                            ui.separator();
-                            if exts.is_empty() {
-                                ui.weak("No files in current folder");
-                            } else {
-                                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                                    for ext in &exts {
-                                        let mut shown = !draft.contains(ext);
-                                        if ui.checkbox(&mut shown, ext).changed() {
-                                            if shown {
-                                                draft.remove(ext);
-                                            } else {
-                                                draft.insert(ext.clone());
-                                            }
+                                    for entry in entries {
+                                        if entry.kind == Kind::File {
+                                            exts.insert(file_extension_key(&entry.path));
                                         }
                                     }
-                                });
-                            }
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                if ui.button("Apply").clicked() {
-                                    apply = true;
                                 }
-                                if ui.button("Cancel").clicked() {
-                                    cancel = true;
+                                let mut draft = self
+                                    .shell
+                                    .filter_draft
+                                    .take()
+                                    .unwrap_or_else(|| self.shell.hidden_extensions.clone());
+                                ui.label(RichText::new("Show file types").small().strong());
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("Select all").clicked() {
+                                        draft.clear();
+                                    }
+                                    if ui
+                                        .small_button("Deselect all")
+                                        .on_hover_text("Hide every type, then tick the one you want")
+                                        .clicked()
+                                    {
+                                        draft.extend(exts.iter().cloned());
+                                    }
+                                });
+                                ui.separator();
+                                if exts.is_empty() {
+                                    ui.weak("No files in current folder");
+                                } else {
+                                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                                        for ext in &exts {
+                                            let mut shown = !draft.contains(ext);
+                                            if ui.checkbox(&mut shown, ext).changed() {
+                                                if shown {
+                                                    draft.remove(ext);
+                                                } else {
+                                                    draft.insert(ext.clone());
+                                                }
+                                            }
+                                        }
+                                    });
+                                }
+                                ui.separator();
+                                let mut apply = false;
+                                let mut cancel = false;
+                                ui.horizontal(|ui| {
+                                    if ui.button("Apply").clicked() {
+                                        apply = true;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        cancel = true;
+                                    }
+                                });
+                                if apply {
+                                    self.shell.hidden_extensions = draft;
+                                    self.shell.filter_draft = None;
+                                    ui.close();
+                                } else if cancel {
+                                    self.shell.filter_draft = None;
+                                    ui.close();
+                                } else {
+                                    self.shell.filter_draft = Some(draft);
                                 }
                             });
-                            if apply {
-                                self.shell.hidden_extensions = draft;
-                                self.shell.filter_draft = None;
-                                ui.close();
-                            } else if cancel {
-                                self.shell.filter_draft = None;
-                                ui.close();
-                            } else {
-                                self.shell.filter_draft = Some(draft);
-                            }
-                        });
-                        if filter_menu.inner.is_none() {
+                        if filter_popup.is_none() {
                             self.shell.filter_draft = None;
                         }
                         let sort_label = if self.shell.sort.group_by != folder_tree::GroupBy::None
@@ -6102,75 +6107,68 @@ impl Probe {
                         } else {
                             "Sort"
                         };
-                        ui.menu_button(sort_label, |ui| {
-                            ui.label(RichText::new("Group by").small().strong());
-                            ui.horizontal_wrapped(|ui| {
-                                for g in folder_tree::GroupBy::ALL {
-                                    if ui
-                                        .selectable_label(self.shell.sort.group_by == g, g.label())
-                                        .clicked()
-                                    {
-                                        self.shell.sort.group_by = g;
-                                    }
-                                }
-                            });
-                            ui.separator();
-                            ui.label(RichText::new("Sort by (up to 3 rules)").small().strong());
-                            for slot in 0..3 {
-                                ui.horizontal(|ui| {
-                                    ui.label(format!("{}.", slot + 1));
-                                    let current = self.shell.sort.rules[slot];
-                                    let selected_text = match current {
-                                        Some(r) => r.by.label(),
-                                        None => "None",
-                                    };
-                                    egui::ComboBox::from_id_salt(("sort-rule", slot))
-                                        .selected_text(selected_text)
-                                        .width(116.0)
-                                        .show_ui(ui, |ui| {
-                                            if slot > 0
-                                                && ui
-                                                    .selectable_label(current.is_none(), "None")
-                                                    .clicked()
-                                            {
-                                                self.shell.sort.rules[slot] = None;
-                                            }
-                                            for by in folder_tree::SortBy::ALL {
-                                                let is_sel =
-                                                    current.is_some_and(|r| r.by == by);
-                                                if ui.selectable_label(is_sel, by.label()).clicked()
-                                                {
-                                                    let asc =
-                                                        current.map_or(true, |r| r.ascending);
-                                                    self.shell.sort.rules[slot] =
-                                                        Some(folder_tree::SortRule {
-                                                            by,
-                                                            ascending: asc,
-                                                        });
-                                                }
-                                            }
-                                        });
-                                    if let Some(rule) = self.shell.sort.rules[slot].as_mut() {
-                                        let dir_label = if rule.ascending { "Asc" } else { "Desc" };
+                        let sort_btn = ui.button(sort_label);
+                        egui::Popup::from_toggle_button_response(&sort_btn)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| {
+                                ui.set_min_width(330.0);
+                                ui.label(RichText::new("Group by").small().strong());
+                                ui.horizontal_wrapped(|ui| {
+                                    for g in folder_tree::GroupBy::ALL {
                                         if ui
-                                            .small_button(dir_label)
-                                            .on_hover_text("Toggle ascending / descending")
+                                            .selectable_label(self.shell.sort.group_by == g, g.label())
                                             .clicked()
                                         {
-                                            rule.ascending = !rule.ascending;
+                                            self.shell.sort.group_by = g;
                                         }
                                     }
                                 });
-                            }
-                            ui.separator();
-                            ui.checkbox(&mut self.shell.sort.folders_first, "Folders first");
-                            if ui
-                                .checkbox(&mut self.shell.show_hidden, "Show hidden files")
-                                .changed()
-                            {
-                                self.shell.start_search();
-                            }
-                        });
+                                ui.separator();
+                                ui.label(
+                                    RichText::new("Sort by (combine up to 3 rules)")
+                                        .small()
+                                        .strong(),
+                                );
+                                for slot in 0..3 {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(format!("{}.", slot + 1));
+                                        let current = self.shell.sort.rules[slot];
+                                        if slot > 0
+                                            && ui.selectable_label(current.is_none(), "None").clicked()
+                                        {
+                                            self.shell.sort.rules[slot] = None;
+                                        }
+                                        for by in folder_tree::SortBy::ALL {
+                                            let is_sel = current.is_some_and(|r| r.by == by);
+                                            if ui.selectable_label(is_sel, by.label()).clicked() {
+                                                let asc = current.map_or(true, |r| r.ascending);
+                                                self.shell.sort.rules[slot] = Some(folder_tree::SortRule {
+                                                    by,
+                                                    ascending: asc,
+                                                });
+                                            }
+                                        }
+                                        if let Some(rule) = self.shell.sort.rules[slot].as_mut() {
+                                            let dir = if rule.ascending { "Asc" } else { "Desc" };
+                                            if ui
+                                                .button(dir)
+                                                .on_hover_text("Toggle ascending / descending")
+                                                .clicked()
+                                            {
+                                                rule.ascending = !rule.ascending;
+                                            }
+                                        }
+                                    });
+                                }
+                                ui.separator();
+                                ui.checkbox(&mut self.shell.sort.folders_first, "Folders first");
+                                if ui
+                                    .checkbox(&mut self.shell.show_hidden, "Show hidden files")
+                                    .changed()
+                                {
+                                    self.shell.start_search();
+                                }
+                            });
                     });
                     if let Some(error) = &self.shell.search_error {
                         ui.weak(error);
