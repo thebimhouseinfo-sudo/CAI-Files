@@ -369,6 +369,7 @@ pub(super) struct Shell {
     inspector: bool,
     favorites: bool,
     pub(super) favorite_paths: Vec<PathBuf>,
+    pub(super) pinned_roots: Vec<PathBuf>,
     pin: Option<PinState>,
     selected_folder: Option<PathBuf>,
     folder_text: String,
@@ -1000,6 +1001,7 @@ impl Shell {
             inspector: true,
             favorites: false,
             favorite_paths,
+            pinned_roots: Vec::new(),
             pin: None,
             selected_folder: None,
             folder_text: folder.to_string_lossy().into_owned(),
@@ -1404,17 +1406,24 @@ impl Shell {
             Err(err) => format!("Recycle Bin operation failed: {err}. Check the folder and Recycle Bin before retrying."),
         });
     }
+    fn toggle_pinned_root(&mut self, root: PathBuf) {
+        if let Some(pos) = self.pinned_roots.iter().position(|r| *r == root) {
+            self.pinned_roots.remove(pos);
+        } else {
+            self.pinned_roots.push(root);
+        }
+    }
     fn folder_actions(&mut self, ui: &mut egui::Ui, folder: &Path, entry_actions: bool) {
         let protected = self.path_is_protected(folder);
         ui.menu_button("New", |ui| self.new_actions(ui, folder));
-        let is_pinned = self.pin.as_ref().is_some_and(|pin| pin.root == folder);
+        let is_pinned = self.pinned_roots.iter().any(|r| r == folder);
         if is_pinned {
-            if ui.button("Unpin Folder").clicked() {
-                self.unpin_folder();
+            if ui.button("Unpin from Sidebar").clicked() {
+                self.toggle_pinned_root(folder.to_owned());
                 ui.close();
             }
-        } else if ui.button("Pin Folder").clicked() {
-            self.pin_folder(folder.to_owned());
+        } else if ui.button("Pin to Sidebar").clicked() {
+            self.toggle_pinned_root(folder.to_owned());
             ui.close();
         }
         if self
@@ -5852,6 +5861,37 @@ impl Probe {
                             self.shell.favorites = true;
                         }
                     }
+                    let roots = self.shell.pinned_roots.clone();
+                    if !roots.is_empty() {
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(2.0);
+                        let max_h = (ui.available_height() - 56.0).max(40.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("pinned-roots")
+                            .max_height(max_h)
+                            .auto_shrink([true, true])
+                            .show(ui, |ui| {
+                                for root in roots {
+                                    let active = !self.shell.at_home
+                                        && self.shell.folder.starts_with(&root)
+                                        && self.shell.nav
+                                        && !self.shell.favorites;
+                                    let resp = pinned_root_button(ui, &root, active, p);
+                                    if resp.clicked() {
+                                        self.shell.nav = true;
+                                        self.shell.favorites = false;
+                                        self.shell.browse(root.clone());
+                                    }
+                                    resp.context_menu(|ui| {
+                                        if ui.button("Unpin from Sidebar").clicked() {
+                                            self.shell.toggle_pinned_root(root.clone());
+                                            ui.close();
+                                        }
+                                    });
+                                }
+                            });
+                    }
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                         ui.add_space(6.0);
                         if icon_button(
@@ -6333,49 +6373,32 @@ impl Probe {
                             self.shell.show_hidden = !self.shell.show_hidden;
                             self.shell.start_search();
                         }
-                        let pinned = self.shell.pin.as_ref().map(|pin| pin.root.clone());
-                        if let Some(root) = pinned {
-                            if icon_button(
-                                ui,
-                                Glyph::Pin,
-                                "Unpin folder",
-                                true,
-                                egui::vec2(24.0, 22.0),
-                                p.selected,
-                                p.tab_indicator,
-                            )
-                            .clicked()
-                            {
-                                self.shell.unpin_folder();
-                            }
-                            let name = root
-                                .file_name()
-                                .map(|v| v.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| root.display().to_string());
-                            ui.weak(name).on_hover_text(root.display().to_string());
-                        } else if !self.shell.at_home {
+                        if !self.shell.at_home {
                             let target = self
                                 .shell
                                 .selected_folder
                                 .clone()
                                 .unwrap_or_else(|| current.clone());
-                            let tip = if self.shell.selected_folder.is_some() {
-                                "Pin selected folder"
+                            let is_pinned = self.shell.pinned_roots.contains(&target);
+                            let tip = if is_pinned {
+                                "Unpin from sidebar"
+                            } else if self.shell.selected_folder.is_some() {
+                                "Pin selected folder to sidebar"
                             } else {
-                                "Pin current folder"
+                                "Pin current folder to sidebar"
                             };
                             if icon_button(
                                 ui,
                                 Glyph::Pin,
                                 tip,
-                                false,
+                                is_pinned,
                                 egui::vec2(24.0, 22.0),
                                 p.selected,
                                 p.tab_indicator,
                             )
                             .clicked()
                             {
-                                self.shell.pin_folder(target);
+                                self.shell.toggle_pinned_root(target);
                             }
                         }
                     });
@@ -7014,6 +7037,61 @@ fn classify_file(path: &Path) -> FileCategory {
         "zip" | "rar" | "7z" | "tar" | "gz" => FileCategory::Archive,
         _ => FileCategory::Other,
     }
+}
+
+fn pinned_root_button(
+    ui: &mut egui::Ui,
+    root: &Path,
+    active: bool,
+    p: super::theme::Palette,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(37.0, 36.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let paint = ui.painter();
+        let bg = if response.hovered() {
+            p.hover
+        } else if active {
+            p.activity_selected
+        } else {
+            Color32::TRANSPARENT
+        };
+        paint.rect_filled(rect, 2.0, bg);
+        if active {
+            paint.line_segment(
+                [rect.left_top(), rect.left_bottom()],
+                egui::Stroke::new(2.0, p.activity_indicator),
+            );
+        }
+        let c = rect.center();
+        let fill = Color32::from_rgb(215, 170, 75);
+        let tab = egui::Rect::from_min_size(
+            egui::pos2(c.x - 9.0, c.y - 9.0),
+            egui::vec2(8.0, 3.5),
+        );
+        let body = egui::Rect::from_min_size(
+            egui::pos2(c.x - 9.0, c.y - 6.0),
+            egui::vec2(18.0, 14.0),
+        );
+        paint.rect_filled(tab, 1.0, fill);
+        paint.rect_filled(body, 2.0, fill);
+        let name = root
+            .file_name()
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root.display().to_string());
+        let initial: String = name
+            .chars()
+            .next()
+            .map(|ch| ch.to_uppercase().collect())
+            .unwrap_or_default();
+        paint.text(
+            egui::pos2(c.x, c.y + 1.5),
+            egui::Align2::CENTER_CENTER,
+            initial,
+            egui::FontId::proportional(11.0),
+            Color32::from_rgb(60, 45, 15),
+        );
+    }
+    response.on_hover_text(root.display().to_string())
 }
 
 fn draw_file_type_icon(ui: &mut egui::Ui, path: &Path, neutral: Color32) -> egui::Response {

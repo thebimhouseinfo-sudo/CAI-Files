@@ -1250,6 +1250,13 @@ impl Probe {
             (Vec::new(), None, None, None, None)
         };
         let mut shell = shell::Shell::new(base, theme, favorites, demo);
+        if let Some(saved) = cc.storage.and_then(|s| s.get_string("cai.pinned-roots.v1")) {
+            shell.pinned_roots = saved
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(PathBuf::from)
+                .collect();
+        }
         if let Some(img) = sample_img {
             shell.seed_raster_cpu_image((0, 0), img);
         }
@@ -2094,6 +2101,15 @@ impl eframe::App for Probe {
             "cai.favorite-folders.v1",
             self.shell
                 .favorite_paths
+                .iter()
+                .map(|p| p.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        storage.set_string(
+            "cai.pinned-roots.v1",
+            self.shell
+                .pinned_roots
                 .iter()
                 .map(|p| p.to_string_lossy())
                 .collect::<Vec<_>>()
