@@ -6111,9 +6111,98 @@ impl Probe {
                         egui::Popup::from_toggle_button_response(&sort_btn)
                             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .show(|ui| {
-                                ui.set_min_width(330.0);
-                                ui.label(RichText::new("Group by").small().strong());
-                                ui.horizontal_wrapped(|ui| {
+                                ui.set_min_width(190.0);
+                                ui.label("Sort by");
+                                let first = self.shell.sort.rules[0];
+                                for by in folder_tree::SortBy::ALL {
+                                    let on = first.is_some_and(|r| r.by == by)
+                                        && self.shell.sort.rules[1].is_none()
+                                        && self.shell.sort.rules[2].is_none();
+                                    if ui.selectable_label(on, by.label()).clicked() {
+                                        let ascending = first.map_or(true, |r| r.ascending);
+                                        self.shell.sort.rules = [
+                                            Some(folder_tree::SortRule { by, ascending }),
+                                            None,
+                                            None,
+                                        ];
+                                        ui.close();
+                                    }
+                                }
+                                ui.separator();
+                                let asc = first.map_or(true, |r| r.ascending);
+                                if ui
+                                    .button(if asc { "Ascending" } else { "Descending" })
+                                    .clicked()
+                                {
+                                    for rule in self.shell.sort.rules.iter_mut().flatten() {
+                                        rule.ascending = !asc;
+                                    }
+                                    ui.close();
+                                }
+                                ui.checkbox(&mut self.shell.sort.folders_first, "Folders first");
+                                ui.separator();
+                                let combo_active = self.shell.sort.rules[1].is_some()
+                                    || self.shell.sort.rules[2].is_some();
+                                egui::CollapsingHeader::new(if combo_active {
+                                    "Combine rules *"
+                                } else {
+                                    "Combine rules"
+                                })
+                                .id_salt("sort-combine")
+                                .show(ui, |ui| {
+                                    for slot in 0..3 {
+                                        let current = self.shell.sort.rules[slot];
+                                        let title = match current {
+                                            Some(r) => format!(
+                                                "{}. {} ({})",
+                                                slot + 1,
+                                                r.by.label(),
+                                                if r.ascending { "Asc" } else { "Desc" }
+                                            ),
+                                            None => format!("{}. None", slot + 1),
+                                        };
+                                        egui::CollapsingHeader::new(title)
+                                            .id_salt(("sort-slot", slot))
+                                            .show(ui, |ui| {
+                                                if slot > 0
+                                                    && ui
+                                                        .selectable_label(current.is_none(), "None")
+                                                        .clicked()
+                                                {
+                                                    self.shell.sort.rules[slot] = None;
+                                                }
+                                                for by in folder_tree::SortBy::ALL {
+                                                    let on = current.is_some_and(|r| r.by == by);
+                                                    if ui.selectable_label(on, by.label()).clicked() {
+                                                        let ascending =
+                                                            current.map_or(true, |r| r.ascending);
+                                                        self.shell.sort.rules[slot] =
+                                                            Some(folder_tree::SortRule { by, ascending });
+                                                    }
+                                                }
+                                                if let Some(rule) =
+                                                    self.shell.sort.rules[slot].as_mut()
+                                                {
+                                                    if ui
+                                                        .button(if rule.ascending {
+                                                            "Ascending"
+                                                        } else {
+                                                            "Descending"
+                                                        })
+                                                        .clicked()
+                                                    {
+                                                        rule.ascending = !rule.ascending;
+                                                    }
+                                                }
+                                            });
+                                    }
+                                });
+                                egui::CollapsingHeader::new(format!(
+                                    "Group by: {}",
+                                    self.shell.sort.group_by.label()
+                                ))
+                                .id_salt("sort-group")
+                                .show(ui, |ui| {
                                     for g in folder_tree::GroupBy::ALL {
                                         if ui
                                             .selectable_label(self.shell.sort.group_by == g, g.label())
@@ -6123,51 +6212,6 @@ impl Probe {
                                         }
                                     }
                                 });
-                                ui.separator();
-                                ui.label(
-                                    RichText::new("Sort by (combine up to 3 rules)")
-                                        .small()
-                                        .strong(),
-                                );
-                                for slot in 0..3 {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(format!("{}.", slot + 1));
-                                        let current = self.shell.sort.rules[slot];
-                                        if slot > 0
-                                            && ui.selectable_label(current.is_none(), "None").clicked()
-                                        {
-                                            self.shell.sort.rules[slot] = None;
-                                        }
-                                        for by in folder_tree::SortBy::ALL {
-                                            let is_sel = current.is_some_and(|r| r.by == by);
-                                            if ui.selectable_label(is_sel, by.label()).clicked() {
-                                                let asc = current.map_or(true, |r| r.ascending);
-                                                self.shell.sort.rules[slot] = Some(folder_tree::SortRule {
-                                                    by,
-                                                    ascending: asc,
-                                                });
-                                            }
-                                        }
-                                        if let Some(rule) = self.shell.sort.rules[slot].as_mut() {
-                                            let dir = if rule.ascending { "Asc" } else { "Desc" };
-                                            if ui
-                                                .button(dir)
-                                                .on_hover_text("Toggle ascending / descending")
-                                                .clicked()
-                                            {
-                                                rule.ascending = !rule.ascending;
-                                            }
-                                        }
-                                    });
-                                }
-                                ui.separator();
-                                ui.checkbox(&mut self.shell.sort.folders_first, "Folders first");
-                                if ui
-                                    .checkbox(&mut self.shell.show_hidden, "Show hidden files")
-                                    .changed()
-                                {
-                                    self.shell.start_search();
-                                }
                             });
                     });
                     if let Some(error) = &self.shell.search_error {
