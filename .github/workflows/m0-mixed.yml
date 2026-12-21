@@ -96,52 +96,64 @@ jobs:
       - name: Verify bundled engines and unchanged fixtures
         shell: pwsh
         run: |
+          $exe=(Resolve-Path bundle/cai-m0-mixed.exe).Path
           $before=Get-ChildItem bundle/fixtures -File | Get-FileHash | Sort-Object Path
-          $selfTest = & .\bundle\cai-m0-mixed.exe --self-test
-          $selfTestExit = $LASTEXITCODE
-          $selfTest | ForEach-Object { Write-Host $_ }
-          if ($selfTestExit -ne 0) { exit $selfTestExit }
+          $proc=Start-Process -FilePath $exe -ArgumentList '--self-test' -RedirectStandardOutput self-test.out -RedirectStandardError self-test.err -PassThru -Wait
+          if (Test-Path self-test.out) { Get-Content self-test.out }
+          if (Test-Path self-test.err) { Get-Content self-test.err }
+          if ($proc.ExitCode -ne 0) { throw "Self-test exit $($proc.ExitCode)" }
           $after=Get-ChildItem bundle/fixtures -File | Get-FileHash | Sort-Object Path
           if (Compare-Object $before $after -Property Path,Hash) { throw 'Fixture changed' }
           Get-ChildItem bundle -File | Select-Object Name,Length
       - name: Verify exact user PDF path and page through the isolated worker
         shell: pwsh
         run: |
+          $exe=(Resolve-Path bundle/cai-m0-mixed.exe).Path
           $extra=Join-Path $env:RUNNER_TEMP 'preview proof'
           New-Item -ItemType Directory -Force $extra | Out-Null
           $chosen=Join-Path $extra 'selected drawing.pdf'
           python -c "import sys; from reportlab.pdfgen import canvas; c=canvas.Canvas(sys.argv[1],pagesize=(300,500)); c.drawString(15,50,'Portrait'); c.showPage(); c.setPageSize((600,300)); c.drawString(15,50,'Landscape'); c.showPage(); c.save()" $chosen
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $before=(Get-FileHash $chosen).Hash
-          $portrait= & .\bundle\cai-m0-mixed.exe --pdf-preview-check $chosen 0
-          if ($LASTEXITCODE -ne 0 -or -not ("$portrait" -match 'page 0 raster=(\d+)x(\d+) pages=2$')) { throw "Portrait failed: $portrait" }
+          $pp=Start-Process -FilePath $exe -ArgumentList ('--pdf-preview-check "{0}" 0' -f $chosen) -RedirectStandardOutput portrait.out -RedirectStandardError portrait.err -PassThru -Wait
+          $portrait=((Get-Content portrait.out -Raw) -as [string]).Trim()
+          if (Test-Path portrait.err) { Get-Content portrait.err }
+          if ($pp.ExitCode -ne 0 -or -not ("$portrait" -match 'page 0 raster=(\d+)x(\d+) pages=2$')) { throw "Portrait failed (exit $($pp.ExitCode)): $portrait" }
           if ([int]$Matches[1] -ge [int]$Matches[2]) { throw 'Wrong portrait page' }
-          $landscape= & .\bundle\cai-m0-mixed.exe --pdf-preview-check $chosen 1
-          if ($LASTEXITCODE -ne 0 -or -not ("$landscape" -match 'page 1 raster=(\d+)x(\d+) pages=2$')) { throw "Landscape failed: $landscape" }
+          $lp=Start-Process -FilePath $exe -ArgumentList ('--pdf-preview-check "{0}" 1' -f $chosen) -RedirectStandardOutput landscape.out -RedirectStandardError landscape.err -PassThru -Wait
+          $landscape=((Get-Content landscape.out -Raw) -as [string]).Trim()
+          if (Test-Path landscape.err) { Get-Content landscape.err }
+          if ($lp.ExitCode -ne 0 -or -not ("$landscape" -match 'page 1 raster=(\d+)x(\d+) pages=2$')) { throw "Landscape failed (exit $($lp.ExitCode)): $landscape" }
           if ([int]$Matches[1] -le [int]$Matches[2]) { throw 'Wrong landscape page' }
-          $p=Start-Process -FilePath (Resolve-Path bundle/cai-m0-mixed.exe).Path -ArgumentList ('--pdf-preview-check "{0}" 2' -f $chosen) -RedirectStandardOutput bad-page.out -RedirectStandardError bad-page.log -PassThru -Wait
+          $p=Start-Process -FilePath $exe -ArgumentList ('--pdf-preview-check "{0}" 2' -f $chosen) -RedirectStandardOutput bad-page.out -RedirectStandardError bad-page.log -PassThru -Wait
           if ($p.ExitCode -eq 0) { throw 'Nonexistent page was accepted' }
           if ((Get-FileHash $chosen).Hash -ne $before) { throw 'Selected PDF changed' }
           Write-Host "$portrait / $landscape; nonexistent page rejected; source unchanged"
       - name: Verify native XLSX opens a real selected workbook
         shell: pwsh
         run: |
+          $exe=(Resolve-Path bundle/cai-m0-mixed.exe).Path
           $p=Join-Path $env:RUNNER_TEMP 'engine proof.xlsx'
           python -c "from openpyxl import Workbook; import sys; w=Workbook(); s=w.active; s.title='Drawing list'; s['A1']='MEP-104'; s['A201']='outside preview'; w.save(sys.argv[1])" $p
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $before=(Get-FileHash $p).Hash
-          $result= & .\bundle\cai-m0-mixed.exe --xlsx-preview-check $p
-          if ($LASTEXITCODE -ne 0 -or $result -ne 'sheet=Drawing list sheets=1 first=MEP-104 rows=201 clipped=false') { throw "Unexpected XLSX preview result: $result" }
+          $proc=Start-Process -FilePath $exe -ArgumentList ('--xlsx-preview-check "{0}"' -f $p) -RedirectStandardOutput xlsx.out -RedirectStandardError xlsx.err -PassThru -Wait
+          $result=((Get-Content xlsx.out -Raw) -as [string]).Trim()
+          if (Test-Path xlsx.err) { Get-Content xlsx.err }
+          if ($proc.ExitCode -ne 0 -or $result -ne 'sheet=Drawing list sheets=1 first=MEP-104 rows=201 clipped=false') { throw "Unexpected XLSX preview result (exit $($proc.ExitCode)): $result" }
           if ((Get-FileHash $p).Hash -ne $before) { throw 'Workbook changed' }
           Write-Host $result
       - name: Verify selected IFC converts into the mixed viewer CPU model
         shell: pwsh
         run: |
+          $exe=(Resolve-Path bundle/cai-m0-mixed.exe).Path
           $p=Join-Path $env:RUNNER_TEMP 'geometry proof.ifc'
           Copy-Item experiments/m0/ifc/fixtures/duct.ifc $p
           $before=(Get-FileHash $p).Hash
-          $result= & .\bundle\cai-m0-mixed.exe --ifc-preview-check $p
-          if ($LASTEXITCODE -ne 0 -or "$result" -notmatch '^ifc=geometry proof.ifc entities=[1-9]\d* primitives=[1-9]\d* triangles=[1-9]\d+ #30=0000000000000000000002$') { throw "Unexpected IFC result: $result" }
+          $proc=Start-Process -FilePath $exe -ArgumentList ('--ifc-preview-check "{0}"' -f $p) -RedirectStandardOutput ifc.out -RedirectStandardError ifc.err -PassThru -Wait
+          $result=((Get-Content ifc.out -Raw) -as [string]).Trim()
+          if (Test-Path ifc.err) { Get-Content ifc.err }
+          if ($proc.ExitCode -ne 0 -or "$result" -notmatch '^ifc=geometry proof.ifc entities=[1-9]\d* primitives=[1-9]\d* triangles=[1-9]\d+ #30=0000000000000000000002$') { throw "Unexpected IFC result (exit $($proc.ExitCode)): $result" }
           if ((Get-FileHash $p).Hash -ne $before) { throw 'IFC source changed' }
           Write-Host "$result ; CPU only"
       - uses: actions/upload-artifact@v4
