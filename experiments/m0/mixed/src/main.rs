@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use calamine::{Reader, open_workbook_auto};
 use eframe::{egui, egui_glow};
 use std::{
@@ -954,6 +956,7 @@ struct Scene {
     context: td::Context,
     model: td::Model<td::ColorMaterial>,
 }
+mod app_data;
 mod audio_preview;
 mod docx_preview;
 mod dwg_preview;
@@ -979,7 +982,25 @@ struct Probe {
     last_full: bool,
     html_webview_rect: Option<(usize, egui::Rect)>,
     #[cfg(windows)]
-    html_webview: Option<(usize, wry::WebView)>,
+    html_webview: Option<(usize, String, wry::WebView)>,
+}
+
+#[cfg(windows)]
+fn file_url_from_path(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut encoded = String::with_capacity(raw.len() + 16);
+    encoded.push_str("file:///");
+    for byte in raw.as_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                encoded.push(*byte as char);
+            }
+            b => {
+                encoded.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    encoded
 }
 fn raster_extent(native: egui::Vec2, turns: u8) -> egui::Vec2 {
     if turns % 2 == 0 {
@@ -1213,12 +1234,27 @@ fn show_raster(
 
 impl Probe {
     fn new(cc: &eframe::CreationContext<'_>, base: &Path, demo: bool) -> Fallible<Self> {
-        let stored = cc.storage.and_then(|s| s.get_string(theme::STORAGE_KEY));
-        let theme = theme::Mode::read(stored.as_deref());
+        let app_paths = app_data::AppPaths::resolve(base);
+        app_paths.ensure_dirs();
+        let disk_cfg = app_data::AppConfig::load(&app_paths.config_file());
+        let stored_theme = disk_cfg
+            .as_ref()
+            .map(|c| c.theme.clone())
+            .or_else(|| cc.storage.and_then(|s| s.get_string(theme::STORAGE_KEY)));
+        let theme = theme::Mode::read(stored_theme.as_deref());
         theme.install(&cc.egui_ctx);
-        let favorites = cc
-            .storage
-            .and_then(|s| s.get_string("cai.favorite-folders.v1"));
+        let favorites = if let Some(cfg) = &disk_cfg {
+            Some(
+                cfg.favorite_paths
+                    .iter()
+                    .map(|p| p.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        } else {
+            cc.storage
+                .and_then(|s| s.get_string("cai.favorite-folders.v1"))
+        };
         // The normal Explorer never loads the bundled demo files or creates a 3D model at startup.
         let (rows, pdf, scene, gpu, sample_img) = if demo {
             let img = raster(base)?;
@@ -1250,13 +1286,16 @@ impl Probe {
             (Vec::new(), None, None, None, None)
         };
         let mut shell = shell::Shell::new(base, theme, favorites, demo);
-        if let Some(saved) = cc.storage.and_then(|s| s.get_string("cai.pinned-roots.v1")) {
+        if let Some(cfg) = &disk_cfg {
+            shell.pinned_roots = cfg.pinned_roots.clone();
+        } else if let Some(saved) = cc.storage.and_then(|s| s.get_string("cai.pinned-roots.v1")) {
             shell.pinned_roots = saved
                 .lines()
                 .filter(|line| !line.is_empty())
                 .map(PathBuf::from)
                 .collect();
         }
+        shell.configure_app_data(app_paths);
         if let Some(img) = sample_img {
             shell.seed_raster_cpu_image((0, 0), img);
         }
@@ -2096,6 +2135,7 @@ impl Probe {
 }
 impl eframe::App for Probe {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.shell.save_app_config();
         storage.set_string(theme::STORAGE_KEY, self.shell.theme.stored().to_owned());
         storage.set_string(
             "cai.favorite-folders.v1",
@@ -2135,45 +2175,45 @@ impl eframe::App for Probe {
             let popup_open = egui::Popup::is_any_open(ui.ctx());
             if let Some((doc_id, rect)) = self.html_webview_rect.take().filter(|_| !popup_open) {
                 if rect.width() > 24.0 && rect.height() > 24.0 {
-                    let bounds = wry::Rect {
-                        position: wry::dpi::LogicalPosition::new(
-                            f64::from(rect.min.x),
-                            f64::from(rect.min.y),
-                        )
-                        .into(),
-                        size: wry::dpi::LogicalSize::new(
-                            f64::from(rect.width()),
-                            f64::from(rect.height()),
-                        )
-                        .into(),
-                    };
-                    let reuse = self
-                        .html_webview
-                        .as_ref()
-                        .is_some_and(|(id, _)| *id == doc_id);
-                    if reuse {
-                        if let Some((_, wv)) = &self.html_webview {
-                            let _ = wv.set_bounds(bounds);
-                            let _ = wv.set_visible(true);
-                        }
-                    } else {
-                        self.html_webview = None;
-                        if let Some(path) = self.shell.document_path(doc_id) {
-                            let url = format!(
-                                "file:///{}",
-                                path.to_string_lossy().replace('\\', "/")
-                            );
+                    let target_url = self
+                        .shell
+                        .document_path(doc_id)
+                        .map(file_url_from_path);
+                    if let Some(url) = target_url {
+                        let bounds = wry::Rect {
+                            position: wry::dpi::LogicalPosition::new(
+                                f64::from(rect.min.x),
+                                f64::from(rect.min.y),
+                            )
+                            .into(),
+                            size: wry::dpi::LogicalSize::new(
+                                f64::from(rect.width()),
+                                f64::from(rect.height()),
+                            )
+                            .into(),
+                        };
+                        let reuse = self
+                            .html_webview
+                            .as_ref()
+                            .is_some_and(|(id, prev_url, _)| *id == doc_id && *prev_url == url);
+                        if reuse {
+                            if let Some((_, _, wv)) = &self.html_webview {
+                                let _ = wv.set_bounds(bounds);
+                                let _ = wv.set_visible(true);
+                            }
+                        } else {
+                            self.html_webview = None;
                             if let Ok(wv) = wry::WebViewBuilder::new()
                                 .with_url(&url)
                                 .with_bounds(bounds)
                                 .build_as_child(frame)
                             {
-                                self.html_webview = Some((doc_id, wv));
+                                self.html_webview = Some((doc_id, url, wv));
                             }
                         }
                     }
                 }
-            } else if let Some((_, wv)) = &self.html_webview {
+            } else if let Some((_, _, wv)) = &self.html_webview {
                 let _ = wv.set_visible(false);
             }
         }
@@ -2269,6 +2309,12 @@ fn run() -> Fallible<()> {
         Some("--self-test") => check(&base),
         mode => {
             let demo = mode == Some("--demo");
+            let app_paths = app_data::AppPaths::resolve(&base);
+            app_paths.ensure_dirs();
+            #[cfg(windows)]
+            unsafe {
+                std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", app_paths.webview_cache_dir());
+            }
             eframe::run_native(
                 "CAI-Files",
                 eframe::NativeOptions {

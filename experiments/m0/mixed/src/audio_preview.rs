@@ -461,6 +461,7 @@ fn video_worker(path: PathBuf, state: Arc<Mutex<VideoState>>, rx: mpsc::Receiver
                 match cmd {
                     VideoCmd::Shutdown => {
                         drop(audio_sink.take());
+                        drop(reader_pair.take());
                         if mf_ok {
                             let _ = MFShutdown();
                         }

@@ -415,6 +415,7 @@ pub(super) struct Shell {
     pub(super) markup: super::markup::Markup,
     comparisons: HashMap<usize, Comparison>,
     pub(super) theme: Mode,
+    pub(super) app_paths: super::app_data::AppPaths,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PreviewKind {
@@ -1046,9 +1047,50 @@ impl Shell {
             markup: Default::default(),
             comparisons: HashMap::new(),
             theme,
+            app_paths: super::app_data::AppPaths::resolve(base),
         };
         out.browse(folder);
         out
+    }
+    pub(super) fn configure_app_data(&mut self, app_paths: super::app_data::AppPaths) {
+        self.app_paths = app_paths;
+    }
+    pub(super) fn save_app_config(&self) {
+        let cfg = super::app_data::AppConfig {
+            schema_version: super::app_data::CONFIG_SCHEMA_VERSION,
+            theme: self.theme.stored().to_owned(),
+            pinned_roots: self.pinned_roots.clone(),
+            favorite_paths: self.favorite_paths.clone(),
+        };
+        let _ = cfg.save_atomic(&self.app_paths.config_file());
+    }
+    fn open_builtin_file(
+        &mut self,
+        ctx: &egui::Context,
+        active: &mut usize,
+        path: &Path,
+        new_tab: bool,
+    ) {
+        if super::text_preview::accepts(path) {
+            self.open_text(active, path, new_tab);
+        } else if let Some(kind) = PreviewKind::select(path) {
+            self.open_raster(ctx, active, path, kind, new_tab);
+        } else if super::audio_preview::accepts(path) {
+            self.open_audio_playlist(active, vec![path.to_owned()], new_tab);
+        } else if super::audio_preview::accepts_video(path) {
+            self.open_video(active, path, new_tab);
+        } else {
+            let kind = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| format!(".{}", e.to_ascii_lowercase()))
+                .unwrap_or_else(|| "This".to_owned());
+            self.discard_raster();
+            self.preview_error = None;
+            self.operation_notice = Some(format!(
+                "{kind} files have no built-in viewer yet. Double-click to open in the default app."
+            ));
+        }
     }
     fn go_home(&mut self) {
         self.cancel_search();
@@ -1248,6 +1290,53 @@ impl Shell {
             self.folder = new.join(relative);
             self.folder_text = self.folder.to_string_lossy().into_owned();
         }
+    }
+    fn stage_clipboard(&mut self, sources: Vec<PathBuf>, cut: bool) {
+        if sources.is_empty() {
+            return;
+        }
+        if cut && sources.iter().any(|source| self.path_is_protected(source)) {
+            self.operation_notice = Some(
+                "Close open/loading documents and leave the current folder before cutting protected items."
+                    .to_owned(),
+            );
+            return;
+        }
+        let count = sources.len();
+        let verb = if cut { "move" } else { "copy" };
+        match folder_tree::write_clipboard_files(&sources, cut) {
+            Ok(()) => {
+                self.operation_notice = Some(format!("Ready to {verb} {count} item(s)"));
+            }
+            Err(err) => {
+                self.operation_notice = Some(format!(
+                    "Ready to {verb} {count} item(s) in app (system clipboard unavailable: {err})"
+                ));
+            }
+        }
+        self.cut = cut;
+        self.copy_sources = sources;
+    }
+    fn has_paste_items(&self) -> bool {
+        !self.copy_sources.is_empty() || folder_tree::clipboard_has_files()
+    }
+    fn paste_into(&mut self, ctx: &egui::Context, destination: &Path) {
+        if self.pending_copy.is_some() || self.pending_delete.is_some() {
+            return;
+        }
+        match folder_tree::read_clipboard_files() {
+            Ok((paths, is_cut)) if !paths.is_empty() => {
+                self.copy_sources = paths;
+                self.cut = is_cut;
+            }
+            Ok(_) => {}
+            Err(err) if self.copy_sources.is_empty() => {
+                self.operation_notice = Some(format!("Cannot read system clipboard: {err}"));
+                return;
+            }
+            Err(_) => {}
+        }
+        self.start_copy(ctx, destination);
     }
     fn start_copy(&mut self, ctx: &egui::Context, destination: &Path) {
         if self.pending_copy.is_some() || self.pending_delete.is_some() {
@@ -1484,9 +1573,7 @@ impl Shell {
                 );
             }
             if cut.clicked() {
-                self.copy_sources = vec![folder.to_owned()];
-                self.cut = true;
-                self.operation_notice = Some(format!("Ready to move {}", folder.display()));
+                self.stage_clipboard(vec![folder.to_owned()], true);
                 ui.close();
             }
             let copy = ui.add_enabled(
@@ -1498,9 +1585,7 @@ impl Shell {
                     .on_disabled_hover_text("Folder transfer is available in the Windows build.");
             }
             if copy.clicked() {
-                self.copy_sources = vec![folder.to_owned()];
-                self.cut = false;
-                self.operation_notice = Some(format!("Ready to copy {}", folder.display()));
+                self.stage_clipboard(vec![folder.to_owned()], false);
                 ui.close();
             }
             let move_to = ui.add_enabled(
@@ -1524,18 +1609,18 @@ impl Shell {
         if ui
             .add_enabled(
                 cfg!(windows)
-                    && !self.copy_sources.is_empty()
+                    && self.has_paste_items()
                     && self.pending_copy.is_none()
                     && self.pending_delete.is_none(),
-                egui::Button::new(if self.cut {
-                    "Paste Cut Items (Move)"
+                egui::Button::new(if !self.copy_sources.is_empty() && self.cut {
+                    "Paste into Folder (Move)"
                 } else {
-                    "Paste Copied Items"
+                    "Paste into Folder"
                 }),
             )
             .clicked()
         {
-            self.start_copy(ui.ctx(), folder);
+            self.paste_into(ui.ctx(), folder);
             ui.close();
         }
         copy_path_action(ui, folder);
@@ -1649,12 +1734,7 @@ impl Shell {
             )
             .clicked()
         {
-            self.operation_notice = Some(format!(
-                "Ready to move {} file(s) on the same volume",
-                targets.len()
-            ));
-            self.cut = true;
-            self.copy_sources = targets.clone();
+            self.stage_clipboard(targets.clone(), true);
             ui.close();
         }
         let can_move = cfg!(windows)
@@ -1686,21 +1766,19 @@ impl Shell {
             )
             .clicked()
         {
-            self.operation_notice = Some(format!("Ready to paste {} file(s)", targets.len()));
-            self.cut = false;
-            self.copy_sources = targets.clone();
+            self.stage_clipboard(targets.clone(), false);
             ui.close();
         }
         let paste = ui.add_enabled(
             cfg!(windows)
-                && !self.copy_sources.is_empty()
+                && self.has_paste_items()
                 && self.pending_copy.is_none()
                 && self.pending_delete.is_none(),
             egui::Button::new("Paste into Containing Folder"),
         );
         if paste.clicked() {
             if let Some(parent) = path.parent() {
-                self.start_copy(ui.ctx(), parent);
+                self.paste_into(ui.ctx(), parent);
             }
             ui.close();
         }
@@ -2026,6 +2104,59 @@ impl Shell {
         }
     }
 
+    fn explorer_clipboard_keys(&mut self, ui: &egui::Ui, active: usize, focused: Option<&Path>) {
+        if !cfg!(windows) || self.at_home || ui.ctx().wants_keyboard_input() {
+            return;
+        }
+        if self.pending_copy.is_some() || self.pending_delete.is_some() {
+            return;
+        }
+        let excel_has_selection = self.documents.get(&active).is_some_and(|doc| {
+            matches!(
+                &doc.body,
+                DocumentBody::Workbook(wb)
+                    if wb.views.get(wb.active_sheet).is_some_and(|v| v.selection.is_some())
+            )
+        });
+        let copy_targets: Vec<PathBuf> = if !self.selected_files.is_empty() {
+            self.selected_files.iter().cloned().collect()
+        } else if let Some(path) = focused {
+            vec![path.to_owned()]
+        } else if let Some(folder) = &self.selected_folder {
+            vec![folder.clone()]
+        } else {
+            Vec::new()
+        };
+        let allow_copy = !copy_targets.is_empty() && (focused.is_some() || !excel_has_selection);
+        if allow_copy && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::C)) {
+            self.stage_clipboard(copy_targets, false);
+            return;
+        }
+        if allow_copy && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::X)) {
+            self.stage_clipboard(copy_targets, true);
+            return;
+        }
+        let markup_wants_paste = self.markup.has_clipboard_image() && self.markup.tool.is_some();
+        if !markup_wants_paste
+            && self.has_paste_items()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::V))
+        {
+            let destination = self
+                .selected_folder
+                .clone()
+                .or_else(|| focused.and_then(|p| p.parent()).map(Path::to_path_buf))
+                .or_else(|| {
+                    self.selected_files
+                        .iter()
+                        .next()
+                        .and_then(|p| p.parent())
+                        .map(Path::to_path_buf)
+                })
+                .unwrap_or_else(|| self.folder.clone());
+            self.paste_into(ui.ctx(), &destination);
+        }
+    }
+
     fn apply_selection_key(&mut self, visible: &[PathBuf], focused: &Path, key: SelectionKey) {
         if !visible.iter().any(|p| p.as_path() == focused) {
             return;
@@ -2137,7 +2268,8 @@ impl Shell {
         }
         let internal = response.dnd_release_payload::<Vec<PathBuf>>();
         let sources = if let Some(sources) = internal {
-            self.cut = true;
+            // Move by default when dragging between folders; hold Ctrl to copy.
+            self.cut = !ui.ctx().input(|input| input.modifiers.ctrl);
             sources.as_ref().clone()
         } else if response.contains_pointer() {
             let sources = ui.ctx().input(|input| {
@@ -2154,7 +2286,8 @@ impl Shell {
             if sources.is_empty() {
                 return;
             }
-            self.cut = false;
+            // Copy by default when dropping from external apps; hold Shift to move.
+            self.cut = ui.ctx().input(|input| input.modifiers.shift);
             sources
         } else {
             return;
@@ -2314,6 +2447,7 @@ impl Shell {
                 self.handle_drop(ui, &response, &path, drop_handled);
                 if (toggle.clicked() || folder_clicked || response.clicked()) && !add_clicked {
                     self.selected_folder = Some(path.clone());
+                    self.selected_files.clear();
                 }
                 if folder_double_clicked && !add_clicked {
                     if let Some(mut state) =
@@ -2358,78 +2492,40 @@ impl Shell {
                         ui.separator();
                         copy_path_action(ui, &path);
                     });
-                } else if entry.kind == Kind::File && super::text_preview::accepts(&path) {
-                    let selected = self.documents.get(active).is_some_and(|d| d.path == path);
-                    let (row, open_now, menu) = self.file_row(ui, &path, entry.name, selected);
-                    if row.has_focus() { *focused = Some(path.clone()); }
-                    if open_now { self.open_text(active, &path, false); }
-                    if menu { row.context_menu(|ui| {
-                        if ui.button("View in New Tab").clicked() { self.open_text(active, &path, true); ui.close(); }
-                        self.file_actions(ui, &path);
-                    }); }
-                } else if let Some(kind) = (entry.kind == Kind::File).then(|| PreviewKind::select(&path)).flatten() {
-                    let selected = self.documents.get(active).is_some_and(|d| d.path == path);
-                    let (row, open_now, menu) = self.file_row(ui, &path, entry.name, selected);
-                    if row.has_focus() { *focused = Some(path.clone()); }
-                    if open_now { self.open_raster(ui.ctx(), active, &path, kind, false); }
-                    if menu { row.context_menu(|ui| {
-                        if ui.button("View in New Tab").clicked() { self.open_raster(ui.ctx(), active, &path, kind, true); ui.close(); }
-                        if kind == PreviewKind::Pdf && self.selected_files.len() > 1 && self.selected_files.iter().all(|p| PreviewKind::select(p) == Some(PreviewKind::Pdf)) {
-                            if ui.button(format!("View Together ({} PDFs)", self.selected_files.len())).clicked() {
-                                let pdfs: Vec<PathBuf> = self.selected_files.iter().cloned().collect();
-                                for pdf in pdfs {
-                                    self.open_raster(ui.ctx(), active, &pdf, PreviewKind::Pdf, true);
-                                }
-                                ui.close();
-                            }
-                        }
-                        self.file_actions(ui, &path);
-                    }); }
-                } else if entry.kind == Kind::File && super::audio_preview::accepts(&path) {
-                    let selected = self.documents.get(active).is_some_and(|d| d.path == path);
-                    let (row, open_now, menu) = self.file_row(ui, &path, entry.name, selected);
-                    if row.has_focus() { *focused = Some(path.clone()); }
-                    if open_now { self.open_audio_playlist(active, vec![path.clone()], false); }
-                    if menu { row.context_menu(|ui| {
-                        if ui.button("Play in New Tab").clicked() {
-                            self.open_audio_playlist(active, vec![path.clone()], true);
-                            ui.close();
-                        }
-                        self.file_actions(ui, &path);
-                    }); }
-                } else if entry.kind == Kind::File && super::audio_preview::accepts_video(&path) {
-                    let selected = self.documents.get(active).is_some_and(|d| d.path == path);
-                    let (row, open_now, menu) = self.file_row(ui, &path, entry.name, selected);
-                    if row.has_focus() { *focused = Some(path.clone()); }
-                    if open_now { self.open_video(active, &path, false); }
-                    if menu { row.context_menu(|ui| {
-                        if ui.button("View in New Tab").clicked() { self.open_video(active, &path, true); ui.close(); }
-                        self.file_actions(ui, &path);
-                    }); }
                 } else if entry.kind == Kind::File {
-                    let (row, open_now, menu) = self.file_row(ui, &path, entry.name, false);
+                    let selected = self.documents.get(active).is_some_and(|d| d.path == path);
+                    let (row, open_now, menu) = self.file_row(ui, &path, entry.name, selected);
                     if row.has_focus() { *focused = Some(path.clone()); }
                     if open_now {
-                        let kind = path
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| format!(".{}", e.to_ascii_lowercase()))
-                            .unwrap_or_else(|| "This".to_owned());
-                        self.discard_raster();
-                        self.preview_error = None;
-                        self.operation_notice = Some(format!(
-                            "{kind} files have no built-in viewer yet. Double-click to open in the default app."
-                        ));
+                        self.open_builtin_file(ui.ctx(), active, &path, false);
                     }
-                    let extension = path.extension().and_then(|extension| extension.to_str());
-                    let row = match extension {
-                        Some(extension) if extension.eq_ignore_ascii_case("doc") =>
-                            row.on_hover_text("Legacy .doc files are not previewed; use Open in the file context menu."),
-                        Some(extension) if extension.eq_ignore_ascii_case("xls") =>
-                            row.on_hover_text("Legacy .xls files are not previewed; use Open in the file context menu."),
-                        _ => row,
-                    };
-                    if menu { row.context_menu(|ui| self.file_actions(ui, &path)); }
+                    if menu {
+                        let is_pdf = PreviewKind::select(&path) == Some(PreviewKind::Pdf);
+                        let is_audio = super::audio_preview::accepts(&path);
+                        let has_viewer = super::text_preview::accepts(&path)
+                            || PreviewKind::select(&path).is_some()
+                            || is_audio
+                            || super::audio_preview::accepts_video(&path);
+                        row.context_menu(|ui| {
+                            if has_viewer {
+                                let label = if is_audio { "Play in New Tab" } else { "View in New Tab" };
+                                if ui.button(label).clicked() {
+                                    self.open_builtin_file(ui.ctx(), active, &path, true);
+                                    ui.close();
+                                }
+                            }
+                            if is_pdf && self.selected_files.len() > 1 && self.selected_files.iter().all(|p| PreviewKind::select(p) == Some(PreviewKind::Pdf)) {
+                                if ui.button(format!("View Together ({} PDFs)", self.selected_files.len())).clicked() {
+                                    let pdfs: Vec<PathBuf> = self.selected_files.iter().cloned().collect();
+                                    for pdf in pdfs {
+                                        self.open_raster(ui.ctx(), active, &pdf, PreviewKind::Pdf, true);
+                                    }
+                                    ui.close();
+                                }
+                            }
+                            self.file_actions(ui, &path);
+                        });
+                    }
                 } else {
                     ui.label(entry.name).on_hover_text("Listed only; preview is unavailable for this entry.")
                         .context_menu(|ui| copy_path_action(ui, &path));
@@ -4195,14 +4291,14 @@ impl Shell {
             return;
         }
         let primary = tracks[0].clone();
-        let title = if tracks.len() > 1 {
-            format!("Playlist ({} tracks)", tracks.len())
-        } else {
-            primary
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Audio".into())
-        };
+        if !new_tab && tracks.len() == 1 {
+            if let Some(id) = self.documents.iter().find_map(|(id, d)| {
+                (matches!(&d.body, DocumentBody::Audio(_)) && d.path == primary).then_some(*id)
+            }) {
+                self.open(active, id, false);
+                return;
+            }
+        }
         let id = self.next_document;
         self.next_document += 1;
         let session = super::audio_preview::AudioSession::new(tracks);
@@ -4216,20 +4312,14 @@ impl Shell {
         self.open(active, id, new_tab);
     }
     fn open_video(&mut self, active: &mut usize, path: &Path, new_tab: bool) {
-        if let Some(id) = self
-            .documents
-            .iter()
-            .find_map(|(id, d)| (d.path.as_path() == path).then_some(*id))
-        {
+        if let Some(id) = self.documents.iter().find_map(|(id, d)| {
+            (matches!(&d.body, DocumentBody::Video(_)) && d.path.as_path() == path).then_some(*id)
+        }) {
             self.open(active, id, new_tab);
             return;
         }
         let id = self.next_document;
         self.next_document += 1;
-        let title = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Video".into());
         self.documents.insert(
             id,
             Document {
@@ -6516,11 +6606,57 @@ impl Probe {
                                 &mut focused,
                                 &mut drop_handled,
                             );
+                            if !drop_handled {
+                                let panel_rect = ui.clip_rect();
+                                let pointer_in_panel = ui
+                                    .ctx()
+                                    .pointer_hover_pos()
+                                    .is_some_and(|pos| panel_rect.contains(pos));
+                                let ext_hover = pointer_in_panel
+                                    && ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+                                if ext_hover {
+                                    ui.painter().rect_stroke(
+                                        panel_rect.shrink(2.0),
+                                        2.0,
+                                        egui::Stroke::new(
+                                            1.5,
+                                            ui.visuals().selection.stroke.color,
+                                        ),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                if pointer_in_panel {
+                                    let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
+                                        i.raw
+                                            .dropped_files
+                                            .iter()
+                                            .filter_map(|file| {
+                                                let path = file.path().to_path_buf();
+                                                (!path.as_os_str().is_empty()).then_some(path)
+                                            })
+                                            .collect()
+                                    });
+                                    if !dropped.is_empty() {
+                                        self.shell.cut = ui.ctx().input(|i| i.modifiers.shift);
+                                        self.shell.copy_sources = dropped;
+                                        self.shell.start_copy(ui.ctx(), &current);
+                                        drop_handled = true;
+                                    }
+                                }
+                            }
                         }
                         self.shell.apply_range_request(&visible);
                         // Ignore shortcuts while editing a file name or showing its dialog.
-                        if self.shell.name_form.is_none() && self.shell.move_form.is_none() {
+                        if self.shell.name_form.is_none()
+                            && self.shell.move_form.is_none()
+                            && self.shell.shortcut_form.is_none()
+                        {
                             self.shell.selection_keys(ui, &visible, focused.as_deref());
+                            self.shell.explorer_clipboard_keys(
+                                ui,
+                                self.active,
+                                focused.as_deref(),
+                            );
                         }
                     });
                     });

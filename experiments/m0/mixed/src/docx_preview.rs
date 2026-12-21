@@ -157,18 +157,28 @@ fn extract(bytes: &[u8]) -> PreviewResult<Document> {
                         if e.local_name().as_ref() == b"Relationship" {
                             let mut id = None;
                             let mut target = None;
+                            let mut external = false;
                             for a in e.attributes().flatten() {
                                 match a.key.local_name().as_ref() {
                                     b"Id" => id = std::str::from_utf8(&a.value).ok().map(str::to_owned),
                                     b"Target" => {
                                         target = std::str::from_utf8(&a.value).ok().map(str::to_owned)
                                     }
+                                    b"TargetMode" => {
+                                        external = std::str::from_utf8(&a.value)
+                                            .is_ok_and(|v| v.eq_ignore_ascii_case("external"));
+                                    }
                                     _ => (),
                                 }
                             }
+                            if external {
+                                continue;
+                            }
                             if let (Some(k), Some(t)) = (id, target) {
                                 let clean = t.trim_start_matches('/');
-                                let full = if clean.starts_with("word/") {
+                                let full = if let Some(stripped) = clean.strip_prefix("../") {
+                                    stripped.to_owned()
+                                } else if clean.starts_with("word/") {
                                     clean.to_owned()
                                 } else {
                                     format!("word/{clean}")

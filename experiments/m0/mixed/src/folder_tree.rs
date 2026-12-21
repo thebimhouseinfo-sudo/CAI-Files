@@ -216,8 +216,12 @@ pub(super) fn children(path: &Path) -> io::Result<Vec<Entry>> {
     }
     let mut out = Vec::new();
     for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(ty) = entry.file_type() else {
+            continue;
+        };
         let kind = if ty.is_dir() {
             Kind::Folder
         } else if ty.is_file() {
@@ -842,6 +846,7 @@ fn unconfirmed_delete_count(sources: &[PathBuf]) -> usize {
 pub(super) fn delete_entries_to_recycle_bin(sources: &[PathBuf]) -> io::Result<DeleteOutcome> {
     use windows::{
         Win32::{
+            Foundation::RPC_E_CHANGED_MODE,
             System::Com::{
                 CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
                 CoUninitialize,
@@ -855,18 +860,21 @@ pub(super) fn delete_entries_to_recycle_bin(sources: &[PathBuf]) -> io::Result<D
     };
 
     validate_delete_sources(sources)?;
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-        .ok()
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    struct ComApartment;
+    let apartment = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if apartment.is_err() && apartment.0 != RPC_E_CHANGED_MODE.0 {
+        return Err(io::Error::other(apartment.to_string()));
+    }
+    struct ComApartment(bool);
     impl Drop for ComApartment {
         fn drop(&mut self) {
-            unsafe {
-                CoUninitialize();
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
             }
         }
     }
-    let _apartment = ComApartment;
+    let _apartment = ComApartment(apartment.is_ok());
     let operation: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
         .map_err(|error| io::Error::other(error.to_string()))?;
     // Recycle explicitly; never fall back to a permanent delete if the shell cannot do so.
@@ -909,6 +917,7 @@ pub(super) fn transfer_entries(
 ) -> io::Result<TransferOutcome> {
     use windows::{
         Win32::{
+            Foundation::RPC_E_CHANGED_MODE,
             System::Com::{
                 CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
                 CoUninitialize,
@@ -922,18 +931,21 @@ pub(super) fn transfer_entries(
     };
 
     validate_transfer(sources, destination, cut)?;
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-        .ok()
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    struct ComApartment;
+    let apartment = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if apartment.is_err() && apartment.0 != RPC_E_CHANGED_MODE.0 {
+        return Err(io::Error::other(apartment.to_string()));
+    }
+    struct ComApartment(bool);
     impl Drop for ComApartment {
         fn drop(&mut self) {
-            unsafe {
-                CoUninitialize();
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
             }
         }
     }
-    let _apartment = ComApartment;
+    let _apartment = ComApartment(apartment.is_ok());
     let operation: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
         .map_err(|error| io::Error::other(error.to_string()))?;
     unsafe { operation.SetOperationFlags(FOF_NOCONFIRMMKDIR | FOFX_ADDUNDORECORD) }
@@ -1170,9 +1182,282 @@ pub(super) fn rename_entry(_: &Path, _: &str) -> io::Result<PathBuf> {
     ))
 }
 
+fn encode_hdrop_wide_paths(paths: &[PathBuf]) -> Vec<u16> {
+    let mut out = Vec::new();
+    for path in paths {
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            out.extend(path.as_os_str().encode_wide());
+        }
+        #[cfg(not(windows))]
+        {
+            out.extend(path.to_string_lossy().encode_utf16());
+        }
+        out.push(0);
+    }
+    out.push(0);
+    out
+}
+
+#[cfg(windows)]
+pub(super) fn clipboard_has_files() -> bool {
+    const CF_HDROP: u32 = 15;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
+    }
+    unsafe { IsClipboardFormatAvailable(CF_HDROP) != 0 }
+}
+
+#[cfg(not(windows))]
+pub(super) fn clipboard_has_files() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub(super) fn read_clipboard_files() -> io::Result<(Vec<PathBuf>, bool)> {
+    use std::ffi::{OsString, c_void};
+    use std::os::windows::ffi::OsStringExt;
+
+    const CF_HDROP: u32 = 15;
+    const DROPEFFECT_COPY: u32 = 1;
+    const DROPEFFECT_MOVE: u32 = 2;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
+        fn GetClipboardData(format: u32) -> *mut c_void;
+        fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(mem: *mut c_void) -> i32;
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn DragQueryFileW(hdrop: *mut c_void, file_index: u32, file: *mut u16, cch: u32) -> u32;
+    }
+
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0 {
+        return Ok((Vec::new(), false));
+    }
+    let mut opened = false;
+    for _ in 0..3 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    if !opened {
+        return Err(io::Error::last_os_error());
+    }
+    struct ClipboardGuard;
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseClipboard();
+            }
+        }
+    }
+    let _guard = ClipboardGuard;
+
+    let hdrop = unsafe { GetClipboardData(CF_HDROP) };
+    if hdrop.is_null() {
+        return Ok((Vec::new(), false));
+    }
+    let count = unsafe { DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0) };
+    let mut paths = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        let len = unsafe { DragQueryFileW(hdrop, index, std::ptr::null_mut(), 0) };
+        if len == 0 {
+            continue;
+        }
+        let mut buf = vec![0_u16; len as usize + 1];
+        let copied = unsafe { DragQueryFileW(hdrop, index, buf.as_mut_ptr(), buf.len() as u32) };
+        if copied > 0 {
+            paths.push(PathBuf::from(OsString::from_wide(&buf[..copied as usize])));
+        }
+    }
+
+    let mut is_cut = false;
+    let fmt_name: Vec<u16> = "Preferred DropEffect\0".encode_utf16().collect();
+    let effect_fmt = unsafe { RegisterClipboardFormatW(fmt_name.as_ptr()) };
+    if effect_fmt != 0 && unsafe { IsClipboardFormatAvailable(effect_fmt) } != 0 {
+        let hmem = unsafe { GetClipboardData(effect_fmt) };
+        if !hmem.is_null() {
+            let ptr = unsafe { GlobalLock(hmem) } as *const u32;
+            if !ptr.is_null() {
+                let effect = unsafe { *ptr };
+                let _ = unsafe { GlobalUnlock(hmem) };
+                is_cut = (effect & DROPEFFECT_MOVE) != 0 && (effect & DROPEFFECT_COPY) == 0;
+            }
+        }
+    }
+    Ok((paths, is_cut))
+}
+
+#[cfg(not(windows))]
+pub(super) fn read_clipboard_files() -> io::Result<(Vec<PathBuf>, bool)> {
+    Ok((Vec::new(), false))
+}
+
+#[cfg(windows)]
+pub(super) fn write_clipboard_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
+    use std::ffi::c_void;
+
+    const CF_HDROP: u32 = 15;
+    const GHND: u32 = 0x0042; // GMEM_MOVEABLE | GMEM_ZEROINIT
+    const DROPEFFECT_COPY: u32 = 1;
+    const DROPEFFECT_MOVE: u32 = 2;
+
+    #[repr(C)]
+    struct DropFiles {
+        p_files: u32,
+        pt_x: i32,
+        pt_y: i32,
+        f_nc: i32,
+        f_wide: i32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+        fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(mem: *mut c_void) -> i32;
+        fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+    }
+
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let wide = encode_hdrop_wide_paths(paths);
+    let header_size = std::mem::size_of::<DropFiles>();
+    let data_bytes = wide.len() * std::mem::size_of::<u16>();
+    let hdrop = unsafe { GlobalAlloc(GHND, header_size + data_bytes) };
+    if hdrop.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let locked = unsafe { GlobalLock(hdrop) } as *mut u8;
+    if locked.is_null() {
+        unsafe { GlobalFree(hdrop) };
+        return Err(io::Error::last_os_error());
+    }
+    let header = DropFiles {
+        p_files: header_size as u32,
+        pt_x: 0,
+        pt_y: 0,
+        f_nc: 0,
+        f_wide: 1,
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            (&header as *const DropFiles) as *const u8,
+            locked,
+            header_size,
+        );
+        std::ptr::copy_nonoverlapping(
+            wide.as_ptr() as *const u8,
+            locked.add(header_size),
+            data_bytes,
+        );
+        GlobalUnlock(hdrop);
+    }
+
+    let heffect = unsafe { GlobalAlloc(GHND, std::mem::size_of::<u32>()) };
+    if !heffect.is_null() {
+        let effect_ptr = unsafe { GlobalLock(heffect) } as *mut u32;
+        if !effect_ptr.is_null() {
+            unsafe {
+                *effect_ptr = if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
+                GlobalUnlock(heffect);
+            }
+        }
+    }
+
+    let mut opened = false;
+    for _ in 0..3 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    if !opened {
+        unsafe {
+            GlobalFree(hdrop);
+            if !heffect.is_null() {
+                GlobalFree(heffect);
+            }
+        }
+        return Err(io::Error::last_os_error());
+    }
+    struct ClipboardGuard;
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseClipboard();
+            }
+        }
+    }
+    let _guard = ClipboardGuard;
+
+    unsafe { EmptyClipboard() };
+    if unsafe { SetClipboardData(CF_HDROP, hdrop) }.is_null() {
+        let err = io::Error::last_os_error();
+        unsafe {
+            GlobalFree(hdrop);
+            if !heffect.is_null() {
+                GlobalFree(heffect);
+            }
+        }
+        return Err(err);
+    }
+    if !heffect.is_null() {
+        let fmt_name: Vec<u16> = "Preferred DropEffect\0".encode_utf16().collect();
+        let effect_fmt = unsafe { RegisterClipboardFormatW(fmt_name.as_ptr()) };
+        if effect_fmt == 0 || unsafe { SetClipboardData(effect_fmt, heffect) }.is_null() {
+            unsafe { GlobalFree(heffect) };
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(super) fn write_clipboard_files(_: &[PathBuf], _: bool) -> io::Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hdrop_wide_paths_are_double_nul_terminated() {
+        let encoded = encode_hdrop_wide_paths(&[
+            PathBuf::from("C:\\A\\one.txt"),
+            PathBuf::from("C:\\A\\two.pdf"),
+        ]);
+        assert!(encoded.ends_with(&[0, 0]));
+        let parts: Vec<String> = encoded[..encoded.len() - 1]
+            .split(|&u| u == 0)
+            .filter(|s| !s.is_empty())
+            .map(String::from_utf16_lossy)
+            .collect();
+        assert_eq!(parts, vec!["C:\\A\\one.txt", "C:\\A\\two.pdf"]);
+    }
 
     #[cfg(windows)]
     #[test]

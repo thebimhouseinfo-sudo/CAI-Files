@@ -14,3 +14,6 @@ Thumbs.db
 # App-generated local artifacts (never commit customer source files)
 /.cache/
 /artifacts/local/
+
+# Private commercial / open-core specs (never publish)
+/docs/private/

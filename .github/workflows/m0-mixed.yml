@@ -97,8 +97,10 @@ jobs:
         shell: pwsh
         run: |
           $before=Get-ChildItem bundle/fixtures -File | Get-FileHash | Sort-Object Path
-          & .\bundle\cai-m0-mixed.exe --self-test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $selfTest = & .\bundle\cai-m0-mixed.exe --self-test
+          $selfTestExit = $LASTEXITCODE
+          $selfTest | ForEach-Object { Write-Host $_ }
+          if ($selfTestExit -ne 0) { exit $selfTestExit }
           $after=Get-ChildItem bundle/fixtures -File | Get-FileHash | Sort-Object Path
           if (Compare-Object $before $after -Property Path,Hash) { throw 'Fixture changed' }
           Get-ChildItem bundle -File | Select-Object Name,Length
