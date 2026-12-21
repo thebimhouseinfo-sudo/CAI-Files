@@ -21,13 +21,10 @@ impl AppPaths {
         }
         #[cfg(windows)]
         {
-            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-                let root = PathBuf::from(local);
-                if !root.as_os_str().is_empty() {
-                    return Self {
-                        data_root: root.join("CAI-Files"),
-                    };
-                }
+            if let Some(root) = unredirected_local_app_data() {
+                return Self {
+                    data_root: root.join("CAI-Files"),
+                };
             }
         }
         #[cfg(not(windows))]
@@ -71,6 +68,77 @@ impl AppPaths {
         let _ = fs::create_dir_all(self.webview_cache_dir());
         let _ = fs::create_dir_all(self.logs_dir());
     }
+}
+
+/// Resolves the unredirected per-user LocalAppData path on Windows, falling back to `LOCALAPPDATA`.
+#[cfg(windows)]
+fn unredirected_local_app_data() -> Option<PathBuf> {
+    use std::ffi::{OsString, c_void};
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    // FOLDERID_LocalAppData: {F1B32785-6FBA-4FCF-9D55-7B8E7F157091}
+    const FOLDERID_LOCAL_APP_DATA: Guid = Guid {
+        data1: 0xF1B3_2785,
+        data2: 0x6FBA,
+        data3: 0x4FCF,
+        data4: [0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91],
+    };
+    const KF_FLAG_NO_PACKAGE_REDIRECTION: u32 = 0x0001_0000;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(
+            rfid: *const Guid,
+            dw_flags: u32,
+            h_token: *mut c_void,
+            ppsz_path: *mut *mut u16,
+        ) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(pv: *mut c_void);
+    }
+
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe {
+        SHGetKnownFolderPath(
+            &FOLDERID_LOCAL_APP_DATA,
+            KF_FLAG_NO_PACKAGE_REDIRECTION,
+            std::ptr::null_mut(),
+            &mut raw,
+        )
+    };
+    if hr == 0 && !raw.is_null() {
+        let mut len = 0usize;
+        unsafe {
+            while *raw.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(raw, len);
+            let path = PathBuf::from(OsString::from_wide(slice));
+            CoTaskMemFree(raw.cast());
+            if !path.as_os_str().is_empty() {
+                return Some(path);
+            }
+        }
+    } else if !raw.is_null() {
+        unsafe {
+            CoTaskMemFree(raw.cast());
+        }
+    }
+
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
