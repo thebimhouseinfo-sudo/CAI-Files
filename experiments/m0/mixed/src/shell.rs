@@ -2105,7 +2105,7 @@ impl Shell {
     }
 
     fn explorer_clipboard_keys(&mut self, ui: &egui::Ui, active: usize, focused: Option<&Path>) {
-        if !cfg!(windows) || self.at_home || ui.ctx().wants_keyboard_input() {
+        if !cfg!(windows) || self.at_home || ui.ctx().egui_wants_keyboard_input() {
             return;
         }
         if self.pending_copy.is_some() || self.pending_delete.is_some() {
